@@ -36,8 +36,20 @@ static MENU_WATCH_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 /// 触摸落在悬浮窗内时由前端自增，用来取消“触摸点在外面”的收起动作。
 static MENU_HOLD_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// 触摸拖拽的代号令牌：start 自增让旧线程退出，stop 也自增。
-static DRAG_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 触摸拖拽状态：由 WndProc 的 WM_TOUCH 处理，按触点位移移动窗口。
+#[cfg(target_os = "windows")]
+struct TouchDrag {
+    last: Option<(i32, i32)>,
+    win: (i32, i32),
+}
+
+#[cfg(target_os = "windows")]
+static TOUCH_DRAG: std::sync::Mutex<Option<TouchDrag>> = std::sync::Mutex::new(None);
+
+/// 被替换前的窗口过程；0 表示还没挂钩子。
+#[cfg(target_os = "windows")]
+static ORIGINAL_WNDPROC: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
 
 /// 泛型版：供托盘/浮窗菜单等泛型上下文调用（具体命令转调它，避免运行时类型统一）。
 pub fn ensure_floating_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
@@ -85,6 +97,8 @@ fn show_floating_window_built<R: Runtime>(app: &AppHandle<R>) -> Result<(), Stri
     apply_noactivate();
     #[cfg(target_os = "windows")]
     if let Ok(hwnd) = win.hwnd() {
+        // 触摸拖动靠 WM_TOUCH 子类直接移动窗口，建窗后就挂上。
+        install_touch_subclass(hwnd);
         // 标题定位可能竞态（窗口刚建），有句柄直接再断言一次样式。
         apply_noactivate_hwnd(hwnd);
     }
@@ -471,77 +485,160 @@ pub fn hold_floating_menu() -> Result<(), String> {
     Ok(())
 }
 
-/// 触摸拖拽开始：后台线程按鼠标光标位移直接移动窗口。
+/// 悬浮窗的窗口过程子类：拦截 WM_TOUCH，把触点位移直接转成窗口移动。
 ///
-/// 触摸拖动不能用 DOM 的 screenX：窗口一移动，WebView 缓存的窗口原点就过期，
-/// 坐标会来回跳（表现为图标抖动、拖很远只走一小段）。Windows 触摸会把光标带到
-/// 触点，这里直接读 `GetCursorPos` 的增量并 `SetWindowPos`，不经过 IPC 往返。
+/// tao 建窗时调用了 `RegisterTouchWindow`，触摸以 WM_TOUCH 送达。触点坐标用
+/// `GetTouchInputInfo` 取（单位 1/100 像素），再 `ClientToScreen` 换成绝对坐标：
+/// 既不依赖 DOM 的 screenX（触摸下报的是窗口内坐标），也不依赖鼠标光标
+/// （实测本机触摸不会移动光标）。
+#[cfg(target_os = "windows")]
+unsafe extern "system" fn floating_wndproc(
+    hwnd: winapi::shared::windef::HWND,
+    msg: winapi::shared::minwindef::UINT,
+    wparam: winapi::shared::minwindef::WPARAM,
+    lparam: winapi::shared::minwindef::LPARAM,
+) -> winapi::shared::minwindef::LRESULT {
+    use std::sync::atomic::Ordering;
+    use winapi::um::winuser::{CallWindowProcW, DefWindowProcW, WM_TOUCH};
+
+    if msg == WM_TOUCH {
+        handle_touch_message(hwnd, wparam, lparam);
+    }
+
+    let old = ORIGINAL_WNDPROC.load(Ordering::SeqCst);
+    if old == 0 {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let prev: winapi::um::winuser::WNDPROC = std::mem::transmute(old);
+    CallWindowProcW(prev, hwnd, msg, wparam, lparam)
+}
+
+/// 把 WM_TOUCH 的触点位移应用到窗口位置。
+#[cfg(target_os = "windows")]
+unsafe fn handle_touch_message(
+    hwnd: winapi::shared::windef::HWND,
+    wparam: winapi::shared::minwindef::WPARAM,
+    lparam: winapi::shared::minwindef::LPARAM,
+) {
+    use winapi::shared::windef::POINT;
+    use winapi::um::winuser::{
+        ClientToScreen, GetTouchInputInfo, SetWindowPos, TOUCHEVENTF_UP, TOUCHINPUT,
+        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+
+    let count = (wparam & 0xffff) as usize;
+    if count == 0 {
+        return;
+    }
+    let mut inputs: [TOUCHINPUT; 10] = std::mem::zeroed();
+    let n = count.min(inputs.len());
+    if GetTouchInputInfo(
+        lparam as *mut winapi::um::winuser::HTOUCHINPUT__,
+        n as u32,
+        inputs.as_mut_ptr(),
+        std::mem::size_of::<TOUCHINPUT>() as i32,
+    ) == 0
+    {
+        return;
+    }
+
+    let mut guard = TOUCH_DRAG.lock().unwrap_or_else(|p| p.into_inner());
+    if guard.is_none() {
+        return;
+    }
+
+    // 只跟第一根手指；TOUCHINPUT 的坐标单位是 1/100 像素。
+    let ti = inputs[0];
+    let mut pt = POINT {
+        x: ti.x / 100,
+        y: ti.y / 100,
+    };
+    if ClientToScreen(hwnd, &mut pt) == 0 {
+        return;
+    }
+    if ti.dwFlags & TOUCHEVENTF_UP != 0 {
+        *guard = None;
+        return;
+    }
+
+    let drag = guard.as_mut().expect("checked above");
+    match drag.last {
+        None => {
+            drag.last = Some((pt.x, pt.y));
+            log::info!(target: "floating", "touch drag start at {},{}, window {}", pt.x, pt.y, drag.win.0);
+        }
+        Some((lx, ly)) => {
+            let (dx, dy) = (pt.x - lx, pt.y - ly);
+            if dx != 0 || dy != 0 {
+                drag.win.0 += dx;
+                drag.win.1 += dy;
+                drag.last = Some((pt.x, pt.y));
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    drag.win.0,
+                    drag.win.1,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+    }
+}
+
+/// 给悬浮窗挂 WndProc 子类（只挂一次）。
+#[cfg(target_os = "windows")]
+fn install_touch_subclass(hwnd: windows::Win32::Foundation::HWND) {
+    use std::sync::atomic::Ordering;
+    use winapi::um::winuser::{SetWindowLongPtrW, GWLP_WNDPROC};
+
+    static INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if INSTALLED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    unsafe {
+        let old = SetWindowLongPtrW(
+            hwnd.0 as winapi::shared::windef::HWND,
+            GWLP_WNDPROC,
+            floating_wndproc as *const () as isize,
+        );
+        if old != 0 {
+            ORIGINAL_WNDPROC.store(old, Ordering::SeqCst);
+            log::info!(target: "floating", "touch subclass installed");
+        } else {
+            INSTALLED.store(false, Ordering::SeqCst);
+            log::warn!(
+                target: "floating",
+                "touch subclass failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+    }
+}
+
+/// 触摸拖拽开始：记录窗口原点，后续位移由 WM_TOUCH 处理。
 #[tauri::command]
 pub fn start_floating_drag(app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        use std::sync::atomic::Ordering;
-        use winapi::shared::windef::{HWND__, POINT, RECT};
-        use winapi::um::winuser::{
-            GetCursorPos, GetWindowRect, SetWindowPos, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
-            SWP_NOSIZE, SWP_NOZORDER,
-        };
+        use winapi::shared::windef::RECT;
+        use winapi::um::winuser::GetWindowRect;
 
         let win = app
             .get_webview_window(FLOATING_WINDOW_LABEL)
             .ok_or_else(|| "floating window not found".to_string())?;
         let hwnd = win.hwnd().map_err(|e| e.to_string())?;
-        let hwnd_raw = hwnd.0 as isize;
-
-        let gen = DRAG_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-        std::thread::spawn(move || {
-            let mut last: POINT = unsafe { std::mem::zeroed() };
-            let mut rect: RECT = unsafe { std::mem::zeroed() };
-            unsafe {
-                if GetCursorPos(&mut last) == 0
-                    || GetWindowRect(hwnd_raw as *mut HWND__, &mut rect) == 0
-                {
-                    log::warn!(target: "floating", "drag: cannot read cursor/window");
-                    return;
-                }
+        let mut rect: RECT = unsafe { std::mem::zeroed() };
+        unsafe {
+            if GetWindowRect(hwnd.0 as winapi::shared::windef::HWND, &mut rect) == 0 {
+                return Err("cannot read floating window rect".to_string());
             }
-            let mut x = rect.left;
-            let mut y = rect.top;
-            let started = std::time::Instant::now();
-            let mut moved = 0i64;
-            loop {
-                if DRAG_GEN.load(Ordering::SeqCst) != gen {
-                    break;
-                }
-                if started.elapsed() > std::time::Duration::from_secs(30) {
-                    break;
-                }
-                let mut pt: POINT = unsafe { std::mem::zeroed() };
-                if unsafe { GetCursorPos(&mut pt) } == 0 {
-                    break;
-                }
-                let dx = pt.x - last.x;
-                let dy = pt.y - last.y;
-                if dx != 0 || dy != 0 {
-                    last = pt;
-                    x += dx;
-                    y += dy;
-                    moved += (dx.abs() + dy.abs()) as i64;
-                    unsafe {
-                        SetWindowPos(
-                            hwnd_raw as *mut HWND__,
-                            std::ptr::null_mut(),
-                            x,
-                            y,
-                            0,
-                            0,
-                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
-                        );
-                    }
-                }
-                std::thread::sleep(std::time::Duration::from_millis(8));
-            }
-            log::info!(target: "floating", "drag end: moved {moved}px");
+        }
+        let mut state = TOUCH_DRAG.lock().unwrap_or_else(|p| p.into_inner());
+        *state = Some(TouchDrag {
+            last: None,
+            win: (rect.left, rect.top),
         });
         Ok(())
     }
@@ -555,7 +652,13 @@ pub fn start_floating_drag(app: AppHandle) -> Result<(), String> {
 /// 触摸拖拽结束；重复调用安全。
 #[tauri::command]
 pub fn stop_floating_drag() -> Result<(), String> {
-    DRAG_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    #[cfg(target_os = "windows")]
+    {
+        let mut state = TOUCH_DRAG.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(drag) = state.take() {
+            log::info!(target: "floating", "touch drag end at {},{}", drag.win.0, drag.win.1);
+        }
+    }
     Ok(())
 }
 
