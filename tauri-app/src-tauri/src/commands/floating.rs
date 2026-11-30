@@ -46,10 +46,9 @@ struct TouchDrag {
 #[cfg(target_os = "windows")]
 static TOUCH_DRAG: std::sync::Mutex<Option<TouchDrag>> = std::sync::Mutex::new(None);
 
-/// 被替换前的窗口过程；0 表示还没挂钩子。
+/// comctl32 子类 ID；同一个 (proc, id) 重复安装不会叠加。
 #[cfg(target_os = "windows")]
-static ORIGINAL_WNDPROC: std::sync::atomic::AtomicIsize =
-    std::sync::atomic::AtomicIsize::new(0);
+const SUBCLASS_ID: usize = 0x4D43_5931;
 
 /// 泛型版：供托盘/浮窗菜单等泛型上下文调用（具体命令转调它，避免运行时类型统一）。
 pub fn ensure_floating_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
@@ -98,7 +97,7 @@ fn show_floating_window_built<R: Runtime>(app: &AppHandle<R>) -> Result<(), Stri
     #[cfg(target_os = "windows")]
     if let Ok(hwnd) = win.hwnd() {
         // 触摸拖动靠 WM_TOUCH 子类直接移动窗口，建窗后就挂上。
-        install_touch_subclass(hwnd);
+        install_touch_subclass(hwnd.0 as *mut winapi::shared::windef::HWND__);
         // 标题定位可能竞态（窗口刚建），有句柄直接再断言一次样式。
         apply_noactivate_hwnd(hwnd);
     }
@@ -492,25 +491,40 @@ pub fn hold_floating_menu() -> Result<(), String> {
 /// 既不依赖 DOM 的 screenX（触摸下报的是窗口内坐标），也不依赖鼠标光标
 /// （实测本机触摸不会移动光标）。
 #[cfg(target_os = "windows")]
-unsafe extern "system" fn floating_wndproc(
+unsafe extern "system" fn subclass_proc(
     hwnd: winapi::shared::windef::HWND,
     msg: winapi::shared::minwindef::UINT,
     wparam: winapi::shared::minwindef::WPARAM,
     lparam: winapi::shared::minwindef::LPARAM,
+    _id: usize,
+    _data: usize,
 ) -> winapi::shared::minwindef::LRESULT {
-    use std::sync::atomic::Ordering;
-    use winapi::um::winuser::{CallWindowProcW, DefWindowProcW, WM_TOUCH};
+    use winapi::um::commctrl::DefSubclassProc;
+    use winapi::um::winuser::{
+        MA_NOACTIVATE, WM_MOUSEACTIVATE, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN,
+        WM_POINTERUPDATE, WM_POINTERUP, WM_TOUCH,
+    };
+
+    // fork 的核心特性：点悬浮窗只发按键，绝不抢焦点。WS_EX_NOACTIVATE 之外
+    // 再显式拒绝一次激活（触摸/鼠标都会经过这里），返回前不往下传。
+    if msg == WM_MOUSEACTIVATE {
+        return MA_NOACTIVATE as winapi::shared::minwindef::LRESULT;
+    }
+    // 触摸的激活判定走 WM_POINTERACTIVATE（0x024B），同样拒绝（PA_NOACTIVATE = 3）。
+    if msg == 0x024B {
+        return 3 as winapi::shared::minwindef::LRESULT;
+    }
 
     if msg == WM_TOUCH {
         handle_touch_message(hwnd, wparam, lparam);
+    } else if msg == WM_POINTERDOWN
+        || msg == WM_POINTERUPDATE
+        || msg == WM_POINTERUP
+        || msg == WM_POINTERCAPTURECHANGED
+    {
+        handle_pointer_message(hwnd, msg, wparam);
     }
-
-    let old = ORIGINAL_WNDPROC.load(Ordering::SeqCst);
-    if old == 0 {
-        return DefWindowProcW(hwnd, msg, wparam, lparam);
-    }
-    let prev: winapi::um::winuser::WNDPROC = std::mem::transmute(old);
-    CallWindowProcW(prev, hwnd, msg, wparam, lparam)
+    DefSubclassProc(hwnd, msg, wparam, lparam)
 }
 
 /// 把 WM_TOUCH 的触点位移应用到窗口位置。
@@ -521,10 +535,7 @@ unsafe fn handle_touch_message(
     lparam: winapi::shared::minwindef::LPARAM,
 ) {
     use winapi::shared::windef::POINT;
-    use winapi::um::winuser::{
-        ClientToScreen, GetTouchInputInfo, SetWindowPos, TOUCHEVENTF_UP, TOUCHINPUT,
-        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-    };
+    use winapi::um::winuser::{ClientToScreen, GetTouchInputInfo, TOUCHEVENTF_UP, TOUCHINPUT};
 
     let count = (wparam & 0xffff) as usize;
     if count == 0 {
@@ -560,12 +571,33 @@ unsafe fn handle_touch_message(
         *guard = None;
         return;
     }
+    drop(guard);
 
-    let drag = guard.as_mut().expect("checked above");
+    apply_drag_point(hwnd, pt, "touch");
+}
+
+/// 把一次触点位置应用到窗口（WM_TOUCH 与 WM_POINTER 共用）。
+#[cfg(target_os = "windows")]
+unsafe fn apply_drag_point(
+    hwnd: winapi::shared::windef::HWND,
+    pt: winapi::shared::windef::POINT,
+    kind: &str,
+) {
+    use winapi::um::winuser::{SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER};
+
+    let mut guard = TOUCH_DRAG.lock().unwrap_or_else(|p| p.into_inner());
+    let drag = match guard.as_mut() {
+        Some(d) => d,
+        None => return,
+    };
     match drag.last {
         None => {
             drag.last = Some((pt.x, pt.y));
-            log::info!(target: "floating", "touch drag start at {},{}, window {}", pt.x, pt.y, drag.win.0);
+            log::info!(
+                target: "floating",
+                "{kind} drag start at {},{} window {}",
+                pt.x, pt.y, drag.win.0
+            );
         }
         Some((lx, ly)) => {
             let (dx, dy) = (pt.x - lx, pt.y - ly);
@@ -587,37 +619,52 @@ unsafe fn handle_touch_message(
     }
 }
 
-/// 给悬浮窗挂 WndProc 子类（只挂一次）。
+/// WM_POINTER*：触摸/笔的现代路径，坐标已经是屏幕像素。
+///
+/// WebView2 用无子窗口的合成模式，触摸既不出现在 WM_TOUCH 里，
+/// 也没有子窗口可接，实际是通过 WM_POINTER 送到顶层窗口的。
 #[cfg(target_os = "windows")]
-fn install_touch_subclass(hwnd: windows::Win32::Foundation::HWND) {
-    use std::sync::atomic::Ordering;
-    use winapi::um::winuser::{SetWindowLongPtrW, GWLP_WNDPROC};
+unsafe fn handle_pointer_message(
+    hwnd: winapi::shared::windef::HWND,
+    msg: winapi::shared::minwindef::UINT,
+    wparam: winapi::shared::minwindef::WPARAM,
+) {
+    use winapi::shared::windef::POINT;
+    use winapi::um::winuser::{
+        GetPointerInfo, POINTER_INFO, WM_POINTERCAPTURECHANGED, WM_POINTERUP,
+    };
 
-    static INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    if INSTALLED.swap(true, Ordering::SeqCst) {
+    let id = (wparam & 0xffff) as u32;
+    if id == 0 {
         return;
     }
-    unsafe {
-        let old = SetWindowLongPtrW(
-            hwnd.0 as winapi::shared::windef::HWND,
-            GWLP_WNDPROC,
-            floating_wndproc as *const () as isize,
-        );
-        if old != 0 {
-            ORIGINAL_WNDPROC.store(old, Ordering::SeqCst);
-            log::info!(target: "floating", "touch subclass installed");
-        } else {
-            INSTALLED.store(false, Ordering::SeqCst);
-            log::warn!(
-                target: "floating",
-                "touch subclass failed: {}",
-                std::io::Error::last_os_error()
-            );
-        }
+    if msg == WM_POINTERUP || msg == WM_POINTERCAPTURECHANGED {
+        let mut guard = TOUCH_DRAG.lock().unwrap_or_else(|p| p.into_inner());
+        *guard = None;
+        return;
     }
+    let mut info: POINTER_INFO = std::mem::zeroed();
+    if GetPointerInfo(id, &mut info) == 0 {
+        return;
+    }
+    let pt = POINT {
+        x: info.ptPixelLocation.x,
+        y: info.ptPixelLocation.y,
+    };
+    apply_drag_point(hwnd, pt, "pointer");
 }
 
-/// 触摸拖拽开始：记录窗口原点，后续位移由 WM_TOUCH 处理。
+/// 给悬浮窗挂 comctl32 子类。相比 SetWindowLongPtr，它支持重复安装到链首，
+/// 不会因为 WebView2 之后又接管窗口过程而收到不到消息。
+#[cfg(target_os = "windows")]
+fn install_touch_subclass(hwnd: *mut winapi::shared::windef::HWND__) {
+    use winapi::um::commctrl::SetWindowSubclass;
+
+    let ok = unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0) };
+    log::info!(target: "floating", "touch subclass installed: {ok}");
+}
+
+/// 触摸拖拽开始：在主线程装好子类并记录窗口原点。
 #[tauri::command]
 pub fn start_floating_drag(app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "windows")]
@@ -629,17 +676,23 @@ pub fn start_floating_drag(app: AppHandle) -> Result<(), String> {
             .get_webview_window(FLOATING_WINDOW_LABEL)
             .ok_or_else(|| "floating window not found".to_string())?;
         let hwnd = win.hwnd().map_err(|e| e.to_string())?;
-        let mut rect: RECT = unsafe { std::mem::zeroed() };
-        unsafe {
-            if GetWindowRect(hwnd.0 as winapi::shared::windef::HWND, &mut rect) == 0 {
-                return Err("cannot read floating window rect".to_string());
+        let raw = hwnd.0 as isize;
+
+        // SetWindowSubclass 只能在窗口所属线程调用；拖动开始时再装一次，
+        // 确保排在 WebView2 之后接管窗口过程，消息先到我们这里。
+        app.run_on_main_thread(move || unsafe {
+            let h = raw as winapi::shared::windef::HWND;
+            install_touch_subclass(h);
+            let mut rect: RECT = std::mem::zeroed();
+            if GetWindowRect(h, &mut rect) != 0 {
+                let mut state = TOUCH_DRAG.lock().unwrap_or_else(|p| p.into_inner());
+                *state = Some(TouchDrag {
+                    last: None,
+                    win: (rect.left, rect.top),
+                });
             }
-        }
-        let mut state = TOUCH_DRAG.lock().unwrap_or_else(|p| p.into_inner());
-        *state = Some(TouchDrag {
-            last: None,
-            win: (rect.left, rect.top),
-        });
+        })
+        .map_err(|e| e.to_string())?;
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]
