@@ -2,8 +2,10 @@ import type { UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import {
   currentMonitor as tauriCurrentMonitor,
+  availableMonitors as tauriAvailableMonitors,
   getCurrentWindow,
   LogicalSize,
+  primaryMonitor as tauriPrimaryMonitor,
 } from '@tauri-apps/api/window';
 import { PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi';
 
@@ -114,3 +116,15 @@ export function onMoved(handler: (pos: PhysicalPosition) => void): Promise<Unlis
 export function currentMonitor(): ReturnType<typeof tauriCurrentMonitor> {
   return tauriCurrentMonitor();
 }
+
+/** 所有显示器（按名字/工作区恢复窗口位置时用）。 */
+export function availableMonitors(): ReturnType<typeof tauriAvailableMonitors> {
+  return tauriAvailableMonitors();
+}
+
+/** 主显示器（存档的显示器不在了时的兜底）。 */
+export function primaryMonitor(): ReturnType<typeof tauriPrimaryMonitor> {
+  return tauriPrimaryMonitor();
+}
+
+export type MonitorInfo = NonNullable<Awaited<ReturnType<typeof tauriCurrentMonitor>>>;

@@ -18,6 +18,7 @@ import { useServer, type ConnectionMode } from './features/connection/composable
 import { useAudio } from './features/audio/composables/useAudio';
 import { useTheme, saveUiPrefs } from './features/theme/composables/useTheme';
 import { useWindow } from './features/window/composables/useWindow';
+import { useWindowPos } from './features/tray/useWindowPos';
 import { useTray } from './features/tray/useTray';
 import { useWindowEffects } from './features/window/composables/useWindowEffects';
 import { useWindowTransition } from './features/window/composables/useWindowTransition';
@@ -130,6 +131,9 @@ const rootRef = ref<HTMLElement | null>(null);
 const transitionSurfaceRef = ref<HTMLElement | null>(null);
 const transition = useWindowTransition(isMacOS ? transitionSurfaceRef : rootRef, { suspendEffects: windowEffects.suspend });
 const win = useWindow({ exit: transition.exit, enter: transition.enter, prepare: windowEffects.apply });
+
+// 主窗口位置记忆：按显示器工作区百分比存，换分辨率/缩放后仍回到相近位置。
+useWindowPos('micyou_main_pos');
 
 // IP configuration selector panel behavior
 const ipMenuRef = ref<HTMLDivElement | null>(null);

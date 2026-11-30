@@ -5,4 +5,4 @@ export * from './events';
 export * from './shell';
 export * from './types';
 export * as appWindow from './window';
-export type { FileDropEvent } from './window';
+export type { FileDropEvent, MonitorInfo } from './window';
