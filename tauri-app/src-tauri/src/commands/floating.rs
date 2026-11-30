@@ -46,9 +46,11 @@ struct TouchDrag {
 #[cfg(target_os = "windows")]
 static TOUCH_DRAG: std::sync::Mutex<Option<TouchDrag>> = std::sync::Mutex::new(None);
 
-/// comctl32 子类 ID；同一个 (proc, id) 重复安装不会叠加。
+/// 链上原先的窗口过程（通常是 WebView2 的）；0 表示还没装过。
 #[cfg(target_os = "windows")]
-const SUBCLASS_ID: usize = 0x4D43_5931;
+static ORIGINAL_WNDPROC: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
+
 
 /// 泛型版：供托盘/浮窗菜单等泛型上下文调用（具体命令转调它，避免运行时类型统一）。
 pub fn ensure_floating_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
@@ -491,28 +493,34 @@ pub fn hold_floating_menu() -> Result<(), String> {
 /// 既不依赖 DOM 的 screenX（触摸下报的是窗口内坐标），也不依赖鼠标光标
 /// （实测本机触摸不会移动光标）。
 #[cfg(target_os = "windows")]
-unsafe extern "system" fn subclass_proc(
+unsafe extern "system" fn floating_wndproc(
     hwnd: winapi::shared::windef::HWND,
     msg: winapi::shared::minwindef::UINT,
     wparam: winapi::shared::minwindef::WPARAM,
     lparam: winapi::shared::minwindef::LPARAM,
-    _id: usize,
-    _data: usize,
 ) -> winapi::shared::minwindef::LRESULT {
-    use winapi::um::commctrl::DefSubclassProc;
+    use std::sync::atomic::Ordering;
     use winapi::um::winuser::{
-        MA_NOACTIVATE, WM_MOUSEACTIVATE, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN,
-        WM_POINTERUPDATE, WM_POINTERUP, WM_TOUCH,
+        CallWindowProcW, DefWindowProcW, MA_NOACTIVATE, WM_MOUSEACTIVATE,
+        WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERUPDATE, WM_POINTERUP, WM_TOUCH,
     };
 
-    // fork 的核心特性：点悬浮窗只发按键，绝不抢焦点。WS_EX_NOACTIVATE 之外
-    // 再显式拒绝一次激活（触摸/鼠标都会经过这里），返回前不往下传。
-    if msg == WM_MOUSEACTIVATE {
-        return MA_NOACTIVATE as winapi::shared::minwindef::LRESULT;
+    // 同一条消息重入说明调用链绕回来了（WebView2 又子类化过一次）：
+    // 直接走默认处理断开环。按消息号判断，正常嵌套的其它消息不受影响。
+    thread_local! {
+        static CURRENT_MSG: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
-    // 触摸的激活判定走 WM_POINTERACTIVATE（0x024B），同样拒绝（PA_NOACTIVATE = 3）。
-    if msg == 0x024B {
-        return 3 as winapi::shared::minwindef::LRESULT;
+    let reentrant = CURRENT_MSG.with(|c| c.get() == msg);
+    if reentrant {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    }
+    let saved = CURRENT_MSG.with(|c| c.replace(msg));
+
+    // fork 的核心特性：点悬浮窗只发按键，绝不抢焦点。
+    if msg == WM_MOUSEACTIVATE || msg == 0x024B {
+        CURRENT_MSG.with(|c| c.set(saved));
+        // WM_MOUSEACTIVATE → MA_NOACTIVATE(3)；WM_POINTERACTIVATE → PA_NOACTIVATE(3)
+        return MA_NOACTIVATE as winapi::shared::minwindef::LRESULT;
     }
 
     if msg == WM_TOUCH {
@@ -524,7 +532,16 @@ unsafe extern "system" fn subclass_proc(
     {
         handle_pointer_message(hwnd, msg, wparam);
     }
-    DefSubclassProc(hwnd, msg, wparam, lparam)
+
+    let old = ORIGINAL_WNDPROC.load(Ordering::SeqCst);
+    let result = if old == 0 {
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    } else {
+        let prev: winapi::um::winuser::WNDPROC = std::mem::transmute(old);
+        CallWindowProcW(prev, hwnd, msg, wparam, lparam)
+    };
+    CURRENT_MSG.with(|c| c.set(saved));
+    result
 }
 
 /// 把 WM_TOUCH 的触点位移应用到窗口位置。
@@ -555,6 +572,7 @@ unsafe fn handle_touch_message(
 
     let mut guard = TOUCH_DRAG.lock().unwrap_or_else(|p| p.into_inner());
     if guard.is_none() {
+        log::info!(target: "floating", "WM_TOUCH arrived (no drag)");
         return;
     }
 
@@ -651,17 +669,47 @@ unsafe fn handle_pointer_message(
         x: info.ptPixelLocation.x,
         y: info.ptPixelLocation.y,
     };
+    let dragging = TOUCH_DRAG
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .is_some();
+    if !dragging {
+        if msg == winapi::um::winuser::WM_POINTERDOWN {
+            log::info!(
+                target: "floating",
+                "WM_POINTERDOWN type={} at {},{} (no drag)",
+                info.pointerType, pt.x, pt.y
+            );
+        }
+        return;
+    }
     apply_drag_point(hwnd, pt, "pointer");
 }
 
-/// 给悬浮窗挂 comctl32 子类。相比 SetWindowLongPtr，它支持重复安装到链首，
-/// 不会因为 WebView2 之后又接管窗口过程而收到不到消息。
+/// 把我们的窗口过程装到链首（WebView2 也在链上时会排在它前面）。
 #[cfg(target_os = "windows")]
 fn install_touch_subclass(hwnd: *mut winapi::shared::windef::HWND__) {
-    use winapi::um::commctrl::SetWindowSubclass;
+    use std::sync::atomic::Ordering;
+    use winapi::um::winuser::{GetWindowLongPtrW, SetWindowLongPtrW, GWLP_WNDPROC};
 
-    let ok = unsafe { SetWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID, 0) };
-    log::info!(target: "floating", "touch subclass installed: {ok}");
+    let ours = floating_wndproc as *const () as isize;
+    unsafe {
+        let current = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
+        if current == ours {
+            return;
+        }
+        let old = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ours);
+        if old != 0 {
+            ORIGINAL_WNDPROC.store(old, Ordering::SeqCst);
+            log::info!(target: "floating", "wndproc installed above {old:#x}");
+        } else {
+            log::warn!(
+                target: "floating",
+                "wndproc install failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+    }
 }
 
 /// 触摸拖拽开始：在主线程装好子类并记录窗口原点。
