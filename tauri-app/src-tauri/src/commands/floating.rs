@@ -142,7 +142,10 @@ unsafe fn read_touch_xy(
 
 /// 逻辑单位 → 屏幕像素的比例（按显示器宽度与 HID 逻辑范围）。
 #[cfg(target_os = "windows")]
-unsafe fn touch_scale(hwnd: *mut winapi::shared::windef::HWND__, prep: &[u8]) -> (f64, f64) {
+unsafe fn touch_scale(
+    hwnd: *mut winapi::shared::windef::HWND__,
+    prep: &[u8],
+) -> (f64, f64, bool) {
     use winapi::shared::hidpi::{HidP_GetValueCaps, HidP_Input, HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS};
     use winapi::shared::minwindef::USHORT;
     use winapi::um::winuser::{
@@ -186,12 +189,20 @@ unsafe fn touch_scale(hwnd: *mut winapi::shared::windef::HWND__, prep: &[u8]) ->
     };
     let rx = (lx.1 - lx.0 + 1).max(1) as f64;
     let ry = (ly.1 - ly.0 + 1).max(1) as f64;
+    // 面板朝向和显示器朝向不一致时（横向设备映射到竖向屏幕），两者相差 90°，
+    // 此时屏幕 X 来自设备 Y、屏幕 Y 来自设备 X，否则方向会整个错乱。
+    let rotated = (rx > ry) != (w > h);
+    let (kx, ky) = if rotated {
+        (w / ry, h / rx)
+    } else {
+        (w / rx, h / ry)
+    };
     log::info!(
         target: "floating",
-        "touch scale: logical=({},{})-({},{}) monitor={}x{} scale=({:.4},{:.4})",
-        lx.0, lx.1, ly.0, ly.1, w, h, w / rx, h / ry
+        "touch scale: logical=({},{})-({},{}) monitor={}x{} rotated={} scale=({:.4},{:.4})",
+        lx.0, lx.1, ly.0, ly.1, w, h, rotated, kx, ky
     );
-    (w / rx, h / ry)
+    (kx, ky, rotated)
 }
 
 /// 触摸拖拽线程：监听 Raw Input 的触摸报告，按逻辑单位增量移动窗口。
@@ -201,7 +212,8 @@ unsafe fn touch_drag_loop(gen: u64, hwnd_raw: isize, anchor_x: f64, anchor_y: f6
     use std::time::{Duration, Instant};
     use winapi::shared::windef::{HWND__, RECT};
     use winapi::um::winuser::{
-        DestroyWindow, GetWindowRect, PeekMessageW, SetWindowPos, MSG, PM_REMOVE, WM_INPUT,
+        DestroyWindow, GetSystemMetrics, GetWindowRect, PeekMessageW, SetWindowPos, MSG, PM_REMOVE,
+        SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_INPUT,
         SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
     };
 
@@ -220,8 +232,9 @@ unsafe fn touch_drag_loop(gen: u64, hwnd_raw: isize, anchor_x: f64, anchor_y: f6
     let mut wy = rect.top;
     let mut preparsed: Vec<u8> = Vec::new();
     let mut have_preparsed = false;
-    let mut scale: Option<(f64, f64)> = None;
-    let mut last: Option<(i64, i64)> = None;
+    let mut scale: Option<(f64, f64, bool)> = None;
+    let mut last: Option<(f64, f64)> = None;
+    let mut samples = 0u32;
     let started = Instant::now();
     let mut msg: MSG = std::mem::zeroed();
 
@@ -240,21 +253,49 @@ unsafe fn touch_drag_loop(gen: u64, hwnd_raw: isize, anchor_x: f64, anchor_y: f6
             continue;
         };
         if scale.is_none() {
-            scale = Some(touch_scale(hwnd, &preparsed));
-            last = Some((vx, vy));
+            let sc = touch_scale(hwnd, &preparsed);
+            scale = Some(sc);
+            last = Some(if sc.2 {
+                (vy as f64, vx as f64)
+            } else {
+                (vx as f64, vy as f64)
+            });
             log::info!(
                 target: "floating",
-                "touch raw first value {vx},{vy} anchor {anchor_x:.1},{anchor_y:.1}"
+                "touch raw first value {vx},{vy} anchor {anchor_x:.1},{anchor_y:.1} rotated={}",
+                sc.2
             );
             continue;
         }
-        let (kx, ky) = scale.unwrap_or((1.0, 1.0));
+        let (kx, ky, rotated) = scale.unwrap_or((1.0, 1.0, false));
+        // 面板旋转 90°：设备 Y 是屏幕 X，设备 X 是屏幕 Y。
+        let (ux, uy) = if rotated {
+            (vy as f64, vx as f64)
+        } else {
+            (vx as f64, vy as f64)
+        };
         if let Some((lx, ly)) = last {
-            let dx = ((vx - lx) as f64 * kx).round() as i32;
-            let dy = ((vy - ly) as f64 * ky).round() as i32;
+            let dx = ((ux - lx) as f64 * kx).round() as i32;
+            let dy = ((uy - ly) as f64 * ky).round() as i32;
+            if samples < 12 {
+                samples += 1;
+                log::info!(
+                    target: "floating",
+                    "touch sample#{samples} raw=({vx},{vy}) u=({ux:.0},{uy:.0}) d=({dx},{dy}) win=({wx},{wy})"
+                );
+            }
             if dx != 0 || dy != 0 {
                 wx += dx;
                 wy += dy;
+                // 不让窗口被拖出虚拟桌面（仍可跨显示器）。
+                let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+                let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+                let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+                let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+                let ww = rect.right - rect.left;
+                let wh = rect.bottom - rect.top;
+                wx = wx.clamp(vx, (vx + vw - ww).max(vx));
+                wy = wy.clamp(vy, (vy + vh - wh).max(vy));
                 SetWindowPos(
                     hwnd,
                     std::ptr::null_mut(),
@@ -266,7 +307,7 @@ unsafe fn touch_drag_loop(gen: u64, hwnd_raw: isize, anchor_x: f64, anchor_y: f6
                 );
             }
         }
-        last = Some((vx, vy));
+        last = Some((ux, uy));
     }
     DestroyWindow(sink);
     log::info!(target: "floating", "touch drag thread end at {wx},{wy}");
@@ -355,6 +396,53 @@ fn show_floating_window_built<R: Runtime>(app: &AppHandle<R>) -> Result<(), Stri
 
 /// 悬浮窗免激活（WS_EX_NOACTIVATE）：点击只收鼠标事件，不抢其他程序焦点。
 /// 按键注入走 HID 层，本来就不依赖焦点。用标题定位窗口，避免猜 hwnd API。
+/// 把悬浮窗拉回最近的显示器工作区，避免拖出屏幕后找不回来。
+#[cfg(target_os = "windows")]
+fn clamp_floating_into_work_area(hwnd: windows::Win32::Foundation::HWND) {
+    use winapi::shared::windef::{HWND__, RECT};
+    use winapi::um::winuser::{
+        GetMonitorInfoW, GetWindowRect, MonitorFromWindow, SetWindowPos, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+
+    let raw = hwnd.0 as *mut HWND__;
+    unsafe {
+        let mut rect: RECT = std::mem::zeroed();
+        if GetWindowRect(raw, &mut rect) == 0 {
+            return;
+        }
+        let mon = MonitorFromWindow(raw, MONITOR_DEFAULTTONEAREST);
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(mon, &mut info) == 0 {
+            return;
+        }
+        let wa = info.rcWork;
+        let w = rect.right - rect.left;
+        let h = rect.bottom - rect.top;
+        let max_x = (wa.right - w).max(wa.left);
+        let max_y = (wa.bottom - h).max(wa.top);
+        let x = rect.left.clamp(wa.left, max_x);
+        let y = rect.top.clamp(wa.top, max_y);
+        if x != rect.left || y != rect.top {
+            SetWindowPos(
+                raw,
+                std::ptr::null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            log::info!(
+                target: "floating",
+                "floating clamped into work area: {},{} -> {},{}",
+                rect.left, rect.top, x, y
+            );
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn apply_noactivate() {
     use windows::core::PCWSTR;
@@ -402,6 +490,8 @@ fn show_floating_noactivate<R: Runtime>(win: &tauri::WebviewWindow<R>) -> Result
         use windows::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_SHOWNOACTIVATE};
         match win.hwnd() {
             Ok(hwnd) => {
+                // 拖出屏幕后重新显示时先拉回工作区，否则用户再也找不到它。
+                clamp_floating_into_work_area(hwnd);
                 apply_noactivate_hwnd(hwnd);
                 unsafe {
                     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
