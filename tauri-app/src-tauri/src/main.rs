@@ -24,6 +24,9 @@ mod host;
 #[cfg(target_os = "linux")]
 mod kwin_effects;
 mod remote_key;
+mod macos_dock;
+mod macos_window;
+mod menubar;
 mod tray;
 mod wake;
 mod window;

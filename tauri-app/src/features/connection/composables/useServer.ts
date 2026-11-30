@@ -25,8 +25,10 @@ export type ServerState = 'idle' | 'starting' | 'connecting' | 'streaming';
 const aecFailureNotificationKeys: Record<string, string> = {
   inference_failed: 'app.notify.aecDisabledInferenceFailed',
   model_load_failed: 'app.notify.aecDisabledModelLoadFailed',
+  permission_denied: 'app.notify.aecDisabledPermissionDenied',
   pipewire_unavailable: 'app.notify.aecDisabledPipeWireUnavailable',
   reference_lost: 'app.notify.aecDisabledReferenceLost',
+  unsupported_os: 'app.notify.aecDisabledUnsupportedOs',
   virtual_source_missing: 'app.notify.aecDisabledVirtualSourceMissing',
 };
 
@@ -51,6 +53,9 @@ export function useServer(options?: { audioLevel?: Ref<number>; isMuted?: Ref<bo
   
   // Port for Web RTC / HTTPS server stream
   const webPort = useStorage<number>('micyou_webPort', 8443);
+
+  // Preserve advanced origins configured in server.json when saving GUI prefs.
+  let webAllowedOrigins: string[] = [];
   
   // Number of clients currently connected to the Web interface
   const webClientCount = ref(0);
@@ -346,6 +351,7 @@ export function useServer(options?: { audioLevel?: Ref<number>; isMuted?: Ref<bo
       if (!prefs) return;
       if (prefs.port) serverPort.value = prefs.port;
       if (prefs.webPort) webPort.value = prefs.webPort;
+      webAllowedOrigins = prefs.webAllowedOrigins ?? [];
       if (prefs.mode && ['wifi', 'usb', 'web'].includes(prefs.mode)) {
         connectionMode.value = prefs.mode as ConnectionMode;
       }
@@ -368,6 +374,7 @@ export function useServer(options?: { audioLevel?: Ref<number>; isMuted?: Ref<bo
         prefs: {
           port: Number(serverPort.value),
           webPort: Number(webPort.value),
+          webAllowedOrigins,
           mode: connectionMode.value,
           bindAddress: isAutoBind.value ? '0.0.0.0' : selectedIp.value,
           autoBind: isAutoBind.value,

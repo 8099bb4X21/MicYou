@@ -3458,7 +3458,7 @@ dependencies = [
 
 [[package]]
 name = "micyou-app"
-version = "2.1.1"
+version = "2.2.3+voice"
 dependencies = [
  "gdkwayland-sys",
  "glib",
@@ -3489,12 +3489,14 @@ dependencies = [
 
 [[package]]
 name = "micyou-audio"
-version = "2.1.1"
+version = "2.2.3+voice"
 dependencies = [
+ "core-foundation 0.10.1",
  "cpal",
  "log",
  "micyou-infer",
  "nnnoiseless",
+ "objc",
  "ringbuf",
  "rubato",
  "rustfft",
@@ -3504,7 +3506,7 @@ dependencies = [
 
 [[package]]
 name = "micyou-cli"
-version = "2.1.1"
+version = "2.2.3+voice"
 dependencies = [
  "clap 4.6.7",
  "log",
@@ -3520,7 +3522,7 @@ dependencies = [
 
 [[package]]
 name = "micyou-core"
-version = "2.1.1"
+version = "2.2.3+voice"
 dependencies = [
  "arboard",
  "axum",
@@ -3536,6 +3538,7 @@ dependencies = [
  "micyou-plugin",
  "micyou-protocol",
  "notify-rust",
+ "objc",
  "open",
  "opus-decoder",
  "plist",
@@ -3557,11 +3560,11 @@ dependencies = [
 
 [[package]]
 name = "micyou-infer"
-version = "2.1.1"
+version = "2.2.3+voice"
 
 [[package]]
 name = "micyou-plugin"
-version = "2.1.1"
+version = "2.2.3+voice"
 dependencies = [
  "libloading 0.9.0",
  "log",
@@ -3576,11 +3579,11 @@ dependencies = [
 
 [[package]]
 name = "micyou-plugin-fixture-native"
-version = "2.1.1"
+version = "2.2.3+voice"
 
 [[package]]
 name = "micyou-protocol"
-version = "2.1.1"
+version = "2.2.3+voice"
 dependencies = [
  "prost",
  "prost-build",
@@ -3589,7 +3592,7 @@ dependencies = [
 
 [[package]]
 name = "micyou-tui"
-version = "2.1.1"
+version = "2.2.3+voice"
 dependencies = [
  "clap 4.6.7",
  "crossterm",

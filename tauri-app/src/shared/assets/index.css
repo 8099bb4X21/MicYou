@@ -174,6 +174,31 @@
     @apply h-screen max-h-none max-w-none rounded-2xl border-0 bg-transparent shadow-none;
   }
 
+  html.settings-document-native {
+    background: hsl(var(--surface-container));
+    overscroll-behavior: none;
+  }
+
+  .settings-document-native body,
+  .settings-document-native #app {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: hsl(var(--surface-container));
+  }
+
+  .settings-panel.settings-window.settings-window-native {
+    @apply rounded-none bg-surface-container;
+  }
+
+  .settings-window-native .settings-window-content {
+    @apply flex h-full w-full overflow-hidden;
+  }
+
+  .settings-window-native .settings-nav-native {
+    @apply pt-14;
+  }
+
   .settings-nav {
     @apply flex w-64 flex-col overflow-y-auto border-r border-surface-variant/30 bg-surface-container-low/50 p-4;
   }
@@ -262,6 +287,20 @@
 
   .style-glass .bg-surface-container {
     background-color: hsl(var(--surface-container) / 0.3) !important;
+  }
+
+  /* Reserve space for the visible native controls in each macOS layout. */
+  .platform-macos {
+    --macos-titlebar-safe-area: 40px;
+    --macos-titlebar-safe-area-pocket: 64px;
+  }
+
+  .macos-titlebar-spacer {
+    width: var(--macos-titlebar-safe-area);
+  }
+
+  .macos-titlebar-spacer-pocket {
+    width: var(--macos-titlebar-safe-area-pocket);
   }
 
   .platform-macos.style-glass {

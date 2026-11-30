@@ -49,8 +49,10 @@
       "aecDisabled": "AEC 唔可用，已自動停用",
       "aecDisabledInferenceFailed": "AEC 音訊處理失敗，已自動停用",
       "aecDisabledModelLoadFailed": "AEC AI 模型載入失敗，已自動停用",
+      "aecDisabledPermissionDenied": "未獲授權錄系統音訊，AEC 已自動停用",
       "aecDisabledPipeWireUnavailable": "PipeWire 唔可用，AEC 已自動停用",
       "aecDisabledReferenceLost": "AEC 音訊參考流已中斷，已自動停用",
+      "aecDisabledUnsupportedOs": "呢個系統版本唔可以錄系統音訊，AEC 已自動停用",
       "aecDisabledVirtualSourceMissing": "搵唔到虛擬音訊來源，AEC 已自動停用"
     },
     "ipSelector": {
@@ -168,11 +170,11 @@
       "glass": "磨砂玻璃效果"
     },
     "vbcable": {
-      "title": "VB-Cable 驅動程式",
+      "title": "Steam Streaming Microphone",
       "installed": "已安裝",
       "notDetected": "未安裝",
-      "desc": "要將咪高峰聲音傳去其他應用程式（好似 OBS 或者 Discord），你需要裝 VB-Audio Virtual Cable",
-      "download": "下載 VB-Cable"
+      "desc": "MicYou 會將咪高峰聲音寫入 Steam Streaming Microphone 嘅播放端點，其他應用程式揀同名 Steam Streaming Microphone 做輸入裝置就得。驅動會跟住 MicYou 安裝程式一齊裝，唔使再另外下載 VB-CABLE。",
+      "download": "打開驅動來源"
     },
     "blackhole": {
       "installed": "已安裝",
@@ -194,9 +196,9 @@
       "auto": "自動",
       "routingActive": "虛擬音訊傳輸已啟用，音訊會傳去虛擬裝置",
       "physicalWarningTitle": "目前揀咗實體播放裝置",
-      "physicalWarningDesc": "手機咪高峰嘅聲音會直接喺喇叭播放，如果手機同喇叭喺同一個環境，好易產生嚴重回音或嘯叫，建議安裝並揀選虛擬音訊裝置（例如 VB-Cable）",
+      "physicalWarningDesc": "手機咪高峰嘅聲音會直接喺喇叭播放，如果手機同喇叭喺同一個環境，好易產生嚴重回音或嘯叫，建議安裝並揀選虛擬音訊裝置（例如 Steam Streaming Microphone）",
       "noVirtualDeviceTitle": "未偵測到虛擬音訊裝置",
-      "noVirtualDeviceDesc": "目前自動回落到系統預設喇叭播放，如果同手機喺同一個環境可能產生回音，建議安裝並設定虛擬音訊驅動（例如 VB-Cable）"
+      "noVirtualDeviceDesc": "目前自動回落到系統預設喇叭播放，如果同手機喺同一個環境可能產生回音，建議安裝 Steam Streaming Microphone 並設為輸出裝置"
     },
     "spectrum": {
       "title": "即時頻譜",
@@ -208,6 +210,7 @@
       "aec": "聲學迴聲消除 (AEC)",
       "aecDesc": "使用 AI 從咪高風中消除喇叭迴聲",
       "aecUnavailable": "喺呢個系統上唔可用",
+      "aecPermissionDenied": "未獲授權錄系統音訊，AEC 冇參考信號",
       "aecRuntimeUnavailable": "已自動停用：音訊參考流唔可用",
       "bufferSize": "輸出緩衝區大小",
       "bufferSizeDesc": "愈大愈能抵禦網絡抖動，但延遲愈高",
@@ -229,7 +232,6 @@
       "desc": "㩒箭頭重新排列音訊效果",
       "descPopup": "拖曳重新排列音訊效果",
       "reset": "重置為預設",
-      "aecPinned": "迴聲消除固定位於鏈路首位",
       "AEC": "迴聲消除 (AEC)",
       "NoiseReduction": "降噪",
       "Dereverb": "去迴響",
@@ -394,6 +396,43 @@
     "switchCli": "切換到 CLI 模式",
     "switchTui": "切換到 TUI 模式"
   },
+  "menu": {
+    "about": "關於 MicYou",
+    "settings": "設定…",
+    "services": "服務",
+    "hide": "收埋 MicYou",
+    "hideOthers": "收埋其他",
+    "showAll": "全部顯示",
+    "quit": "離開 MicYou",
+    "service": "服務",
+    "view": "顯示方式",
+    "edit": "編輯",
+    "window": "視窗",
+    "mute": "靜音",
+    "monitoring": "監聽",
+    "connectionMode": "連線模式",
+    "networkInterface": "網絡介面",
+    "pocketMode": "袋裝模式",
+    "undo": "還原",
+    "redo": "再做",
+    "cut": "剪走",
+    "copy": "複製",
+    "paste": "黐上",
+    "selectAll": "全部揀晒",
+    "minimize": "縮到最細",
+    "zoom": "放大縮細",
+    "closeWindow": "閂咗個視窗",
+    "language": "語言",
+    "fullscreen": "全螢幕",
+    "help": "輔助說明",
+    "website": "官方網站",
+    "docs": "使用說明",
+    "github": "專案首頁",
+    "issues": "回報問題",
+    "sponsors": "去贊助",
+    "openLogDir": "開日誌資料夾",
+    "exportLog": "匯出日誌"
+  },
   "closeConfirm": {
     "title": "確認離開",
     "message": "閂應用程式嗰陣，你想做乜嘢？",
@@ -547,7 +586,7 @@
     "step3Title": "3. 開始傳輸",
     "step3Desc": "㩒開始掣開始音訊傳輸",
     "step4Title": "4. 配置音訊",
-    "step4Desc": "喺錄音軟件揀 VB-Cable 做輸入裝置",
+    "step4Desc": "喺錄音軟件揀 Steam Streaming Microphone 做輸入裝置",
     "videoGuide": "影片教學",
     "textGuide": "文字教學",
     "gotIt": "我很清楚點樣使用",
@@ -555,21 +594,22 @@
     "skip": "跳過",
     "complete": "設定完成",
     "completeDesc": "搞掂晒！你而家可以開始用 MicYou 喇！",
-    "startUsing": "開始使用"
+    "startUsing": "開始使用",
+    "cliTuiHint": "CLI/TUI：安裝程式亦包含 micyou-cli 同 micyou-tui，可以喺 設定 → 執行模式 切換，適合無介面或者終端使用。"
   },
   "vbcableDetect": {
-    "title": "需要 VB-Cable 驅動",
-    "message": "VB-Cable 驅動係 MicYou 喺 Windows 上面做虛擬咪高峰需要嘅，你想自動安裝嗎？",
+    "title": "需要虛擬咪高峰驅動",
+    "message": "MicYou 喺 Windows 上面用 Valve 嘅 Steam Streaming Microphone 做虛擬咪高峰。驅動會跟住 MicYou 一齊裝，要唔要而家自動安裝？",
     "autoInstall": "自動安裝",
     "manualDownload": "手動下載",
     "skipForNow": "暫時跳過",
-    "installed": "VB-Cable 已經裝咗"
+    "installed": "Steam Streaming Microphone 已經裝咗"
   },
   "vbcableInstall": {
     "installing": "安裝緊...",
-    "downloading": "下載緊安裝程式...",
+    "downloading": "準備緊驅動...",
     "configuring": "配置緊裝置...",
-    "waitingDevice": "等緊裝置初始化...",
+    "waitingDevice": "等緊音訊裝置就緒...",
     "complete": "安裝完成",
     "failed": "安裝失敗",
     "adminRequired": "需要管理員權限，批准吓 UAC 提示",

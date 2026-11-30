@@ -32,12 +32,6 @@ use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
-/// Whether this platform has a speaker loopback path for the AEC far-end
-/// reference (macOS does not).
-pub const fn aec_supported() -> bool {
-    !cfg!(target_os = "macos")
-}
-
 /// Names of the output devices cpal can open, sorted and deduplicated.
 pub fn audio_devices() -> Vec<String> {
     let mut names: Vec<String> = match cpal::default_host().output_devices() {
@@ -47,6 +41,27 @@ pub fn audio_devices() -> Vec<String> {
             Vec::new()
         }
     };
+    // Valve's render endpoint is displayed as "<localized Speakers> (Steam
+    // Streaming Microphone)" and its playback-only sibling as "<...> (Steam
+    // Streaming Speakers)". Show one stable name for the virtual microphone and
+    // hide the sibling: MicYou must render into the Microphone endpoint for the
+    // pair's loopback to feed recording applications.
+    #[cfg(target_os = "windows")]
+    {
+        names = names
+            .into_iter()
+            .filter_map(|name| {
+                let lower = name.to_lowercase();
+                if lower.contains("steam streaming speakers") {
+                    None
+                } else if lower.contains("steam streaming microphone") {
+                    Some("Steam Streaming Microphone".to_string())
+                } else {
+                    Some(name)
+                }
+            })
+            .collect();
+    }
     names.sort();
     names.dedup();
     names
@@ -185,11 +200,8 @@ impl Controls {
     /// Validate, persist to settings.json and apply a full settings value.
     pub fn apply_dsp_settings(&self, mut settings: AudioDspSettings) -> Result<(), String> {
         settings.normalize();
-        // AEC must always run first in the processing chain.
-        if let Some(pos) = settings.processing_chain.iter().position(|s| s == "AEC") {
-            let stage = settings.processing_chain.remove(pos);
-            settings.processing_chain.insert(0, stage);
-        }
+        // The chain keeps the user's order: AEC is an ordinary stage that can
+        // be moved anywhere, not a mandatory first node.
         // Keep the per-plugin chain nodes in sync with the live registry
         // (#347): a full write must neither drop active nor keep stale nodes.
         self.plugins.reconcile_settings_chain(&mut settings);
@@ -198,8 +210,10 @@ impl Controls {
             .dsp_settings
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if settings.aec_enabled && !current.aec_enabled && !aec_supported() {
-            return Err("AEC is not supported on macOS".to_string());
+        if settings.aec_enabled && !current.aec_enabled {
+            if let Some(reason) = micyou_audio::aec_reference_availability().reason {
+                return Err(reason.as_str().to_string());
+            }
         }
         crate::config::save_dsp_settings(&settings)
             .map_err(|e| format!("Failed to persist settings: {e}"))?;

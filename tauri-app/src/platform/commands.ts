@@ -1,10 +1,12 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
+  AecStatus,
   AudioDspSettings,
   BlackHoleResult,
   BlackHoleStatus,
   BlurRect,
   InstalledTheme,
+  MenuNode,
   ModeStatus,
   NetworkInfo,
   NetworkInterfaceInfo,
@@ -21,6 +23,7 @@ import type {
   UpdateCheckResult,
   UsbModeResult,
   VBCableResult,
+  VirtualAudioResult,
 } from './types';
 
 type NoArgs = Record<string, never>;
@@ -45,12 +48,15 @@ export interface Commands {
   // Audio devices and DSP
   get_audio_devices: { args: NoArgs; result: string[] };
   get_audio_settings: { args: NoArgs; result: Partial<AudioDspSettings> };
+  get_aec_status: { args: NoArgs; result: AecStatus };
   update_audio_settings: { args: { settings: AudioDspSettings }; result: string };
   get_server_prefs: { args: NoArgs; result: ServerPrefs };
   save_server_prefs: { args: { prefs: ServerPrefs }; result: string };
   check_pipewire: { args: NoArgs; result: PipeWireStatus };
   check_vbcable: { args: NoArgs; result: boolean };
   install_vbcable: { args: NoArgs; result: VBCableResult };
+  check_steam_audio: { args: NoArgs; result: boolean };
+  install_steam_audio: { args: NoArgs; result: VirtualAudioResult };
   check_blackhole: { args: NoArgs; result: BlackHoleStatus };
   set_blackhole_as_input: { args: NoArgs; result: BlackHoleResult };
   restore_input_device: { args: NoArgs; result: BlackHoleResult };
@@ -88,6 +94,7 @@ export interface Commands {
 
   // About and logs
   get_app_version: { args: NoArgs; result: string };
+  take_onboarding_reset: { args: NoArgs; result: boolean };
   check_app_update: { args: { cdk: string | null }; result: UpdateCheckResult };
   get_sponsors: { args: NoArgs; result: string };
   export_log: { args: NoArgs; result: void };
@@ -116,6 +123,7 @@ export interface Commands {
   install_plugin_from_url: { args: { id: string; zipUrl: string }; result: string };
   cancel_plugin_download: { args: { id: string }; result: void };
   check_plugin_updates: { args: NoArgs; result: PluginUpdate[] };
+  get_cached_plugin_updates: { args: NoArgs; result: PluginUpdate[] | null };
   update_plugin: { args: { id: string }; result: string };
   import_plugin: { args: { source: string }; result: string };
 
@@ -157,6 +165,12 @@ export interface Commands {
   /** 右键菜单打开期间监听窗口外点击（Windows 轮询），命中后发 floating-menu-dismiss。 */
   start_floating_menu_watch: { args: NoArgs; result: void };
   stop_floating_menu_watch: { args: NoArgs; result: void };
+
+  // macOS chrome: the app menu, the native window controls and the Dock badge.
+  // The backend ignores all three on other platforms.
+  set_app_menu: { args: { menu: MenuNode[] }; result: void };
+  apply_macos_window_layout: { args: { mode: 'full' | 'pocket'; centerY?: number; insetX?: number }; result: void };
+  set_dock_badge: { args: { label: string | null }; result: void };
 }
 
 /** fork：ui.json 中的悬浮窗偏好（get_floating_prefs 的返回形状）。 */
