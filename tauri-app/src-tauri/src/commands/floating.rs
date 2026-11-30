@@ -36,6 +36,271 @@ static MENU_WATCH_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU
 /// 触摸落在悬浮窗内时由前端自增，用来取消“触摸点在外面”的收起动作。
 static MENU_HOLD_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// 触摸拖拽代号：start 自增，旧线程在下一轮退出；stop 也自增。
+static DRAG_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 读取一条 HID 触摸报告的 X/Y（逻辑单位）。
+#[cfg(target_os = "windows")]
+unsafe fn read_touch_xy(
+    lparam: isize,
+    preparsed: &mut Vec<u8>,
+    have_preparsed: &mut bool,
+) -> Option<(i64, i64)> {
+    use winapi::shared::hidpi::{HidP_GetUsageValue, HidP_Input, HIDP_STATUS_SUCCESS};
+    use winapi::shared::minwindef::UINT;
+    use winapi::um::winuser::{
+        GetRawInputData, GetRawInputDeviceInfoW, RAWINPUT, RAWINPUTHEADER, RIDI_PREPARSEDDATA,
+        RID_INPUT, RIM_TYPEHID,
+    };
+
+    let mut size: UINT = 0;
+    GetRawInputData(
+        lparam as _,
+        RID_INPUT,
+        std::ptr::null_mut(),
+        &mut size,
+        std::mem::size_of::<RAWINPUTHEADER>() as u32,
+    );
+    if size == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    let got = GetRawInputData(
+        lparam as _,
+        RID_INPUT,
+        buf.as_mut_ptr() as *mut _,
+        &mut size,
+        std::mem::size_of::<RAWINPUTHEADER>() as u32,
+    );
+    if got != size {
+        return None;
+    }
+    let raw = &*(buf.as_ptr() as *const RAWINPUT);
+    if raw.header.dwType != RIM_TYPEHID {
+        return None;
+    }
+
+    if !*have_preparsed {
+        let mut psize: UINT = 0;
+        GetRawInputDeviceInfoW(
+            raw.header.hDevice,
+            RIDI_PREPARSEDDATA,
+            std::ptr::null_mut(),
+            &mut psize,
+        );
+        if psize == 0 {
+            return None;
+        }
+        preparsed.resize(psize as usize, 0);
+        let mut out = psize;
+        let r = GetRawInputDeviceInfoW(
+            raw.header.hDevice,
+            RIDI_PREPARSEDDATA,
+            preparsed.as_mut_ptr() as *mut _,
+            &mut out,
+        );
+        if r == u32::MAX {
+            return None;
+        }
+        *have_preparsed = true;
+    }
+
+    let hid = &*raw.data.hid();
+    let len = hid.dwSizeHid as usize;
+    let report = std::slice::from_raw_parts(hid.bRawData.as_ptr(), len);
+    let prep = preparsed.as_ptr() as *mut _;
+    let mut vx: u32 = 0;
+    let mut vy: u32 = 0;
+    if HidP_GetUsageValue(
+        HidP_Input,
+        0x01,
+        0,
+        0x30,
+        &mut vx,
+        prep,
+        report.as_ptr() as *mut i8,
+        len as u32,
+    ) != HIDP_STATUS_SUCCESS
+    {
+        return None;
+    }
+    if HidP_GetUsageValue(
+        HidP_Input,
+        0x01,
+        0,
+        0x31,
+        &mut vy,
+        prep,
+        report.as_ptr() as *mut i8,
+        len as u32,
+    ) != HIDP_STATUS_SUCCESS
+    {
+        return None;
+    }
+    Some((vx as i64, vy as i64))
+}
+
+/// 逻辑单位 → 屏幕像素的比例（按显示器宽度与 HID 逻辑范围）。
+#[cfg(target_os = "windows")]
+unsafe fn touch_scale(hwnd: *mut winapi::shared::windef::HWND__, prep: &[u8]) -> (f64, f64) {
+    use winapi::shared::hidpi::{HidP_GetValueCaps, HidP_Input, HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS};
+    use winapi::shared::minwindef::USHORT;
+    use winapi::um::winuser::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+
+    let mut lx = (0i64, 32767i64);
+    let mut ly = (0i64, 32767i64);
+    let mut caps: [HIDP_VALUE_CAPS; 64] = std::mem::zeroed();
+    let mut len: USHORT = 64;
+    if HidP_GetValueCaps(
+        HidP_Input,
+        caps.as_mut_ptr(),
+        &mut len,
+        prep.as_ptr() as *mut _,
+    ) == HIDP_STATUS_SUCCESS
+    {
+        for c in caps.iter().take(len as usize) {
+            if c.UsagePage != 0x01 || c.IsRange != 0 {
+                continue;
+            }
+            let usage = c.u.NotRange().Usage;
+            if usage == 0x30 {
+                lx = (c.LogicalMin as i64, c.LogicalMax as i64);
+            } else if usage == 0x31 {
+                ly = (c.LogicalMin as i64, c.LogicalMax as i64);
+            }
+        }
+    }
+
+    let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+    let mut info: MONITORINFO = std::mem::zeroed();
+    info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+    let (w, h) = if GetMonitorInfoW(mon, &mut info) != 0 {
+        (
+            (info.rcMonitor.right - info.rcMonitor.left) as f64,
+            (info.rcMonitor.bottom - info.rcMonitor.top) as f64,
+        )
+    } else {
+        (1920.0, 1080.0)
+    };
+    let rx = (lx.1 - lx.0 + 1).max(1) as f64;
+    let ry = (ly.1 - ly.0 + 1).max(1) as f64;
+    log::info!(
+        target: "floating",
+        "touch scale: logical=({},{})-({},{}) monitor={}x{} scale=({:.4},{:.4})",
+        lx.0, lx.1, ly.0, ly.1, w, h, w / rx, h / ry
+    );
+    (w / rx, h / ry)
+}
+
+/// 触摸拖拽线程：监听 Raw Input 的触摸报告，按逻辑单位增量移动窗口。
+#[cfg(target_os = "windows")]
+unsafe fn touch_drag_loop(gen: u64, hwnd_raw: isize, anchor_x: f64, anchor_y: f64) {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+    use winapi::shared::windef::{HWND__, RECT};
+    use winapi::um::winuser::{
+        DestroyWindow, GetWindowRect, PeekMessageW, SetWindowPos, MSG, PM_REMOVE, WM_INPUT,
+        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+
+    let (sink, ok) = create_touch_sink();
+    if !ok {
+        log::warn!(target: "floating", "touch drag: cannot create raw input sink");
+        return;
+    }
+    let hwnd = hwnd_raw as *mut HWND__;
+    let mut rect: RECT = std::mem::zeroed();
+    if GetWindowRect(hwnd, &mut rect) == 0 {
+        DestroyWindow(sink);
+        return;
+    }
+    let mut wx = rect.left;
+    let mut wy = rect.top;
+    let mut preparsed: Vec<u8> = Vec::new();
+    let mut have_preparsed = false;
+    let mut scale: Option<(f64, f64)> = None;
+    let mut last: Option<(i64, i64)> = None;
+    let started = Instant::now();
+    let mut msg: MSG = std::mem::zeroed();
+
+    loop {
+        if DRAG_GEN.load(Ordering::SeqCst) != gen || started.elapsed() > Duration::from_secs(30) {
+            break;
+        }
+        if PeekMessageW(&mut msg, sink, 0, 0, PM_REMOVE) == 0 {
+            std::thread::sleep(Duration::from_millis(4));
+            continue;
+        }
+        if msg.message != WM_INPUT {
+            continue;
+        }
+        let Some((vx, vy)) = read_touch_xy(msg.lParam, &mut preparsed, &mut have_preparsed) else {
+            continue;
+        };
+        if scale.is_none() {
+            scale = Some(touch_scale(hwnd, &preparsed));
+            last = Some((vx, vy));
+            log::info!(
+                target: "floating",
+                "touch raw first value {vx},{vy} anchor {anchor_x:.1},{anchor_y:.1}"
+            );
+            continue;
+        }
+        let (kx, ky) = scale.unwrap_or((1.0, 1.0));
+        if let Some((lx, ly)) = last {
+            let dx = ((vx - lx) as f64 * kx).round() as i32;
+            let dy = ((vy - ly) as f64 * ky).round() as i32;
+            if dx != 0 || dy != 0 {
+                wx += dx;
+                wy += dy;
+                SetWindowPos(
+                    hwnd,
+                    std::ptr::null_mut(),
+                    wx,
+                    wy,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+        }
+        last = Some((vx, vy));
+    }
+    DestroyWindow(sink);
+    log::info!(target: "floating", "touch drag thread end at {wx},{wy}");
+}
+
+/// 触摸拖拽开始：起一个 Raw Input 线程跟随触点。
+#[tauri::command]
+pub fn start_floating_drag(app: AppHandle, anchor_x: f64, anchor_y: f64) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::sync::atomic::Ordering;
+
+        let win = app
+            .get_webview_window(FLOATING_WINDOW_LABEL)
+            .ok_or_else(|| "floating window not found".to_string())?;
+        let hwnd = win.hwnd().map_err(|e| e.to_string())?;
+        let raw = hwnd.0 as isize;
+        let gen = DRAG_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        std::thread::spawn(move || unsafe { touch_drag_loop(gen, raw, anchor_x, anchor_y) });
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (app, anchor_x, anchor_y);
+        Ok(())
+    }
+}
+
+/// 触摸拖拽结束；重复调用安全。
+#[tauri::command]
+pub fn stop_floating_drag() -> Result<(), String> {
+    DRAG_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
 /// 泛型版：供托盘/浮窗菜单等泛型上下文调用（具体命令转调它，避免运行时类型统一）。
 pub fn ensure_floating_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     if app.get_webview_window(FLOATING_WINDOW_LABEL).is_some() {

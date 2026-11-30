@@ -127,6 +127,8 @@ const isPointerDown = ref(false);
 let hasDragged = false;
 /** 拖动采样序号（取证用）。 */
 let dragSamples = 0;
+/** 触摸拖拽由后端按 Raw Input 的触点驱动，DOM 不再自己算位置。 */
+let touchDragging = false;
 let startScreenX = 0;
 let startScreenY = 0;
 let initialWinX = 0;
@@ -195,6 +197,7 @@ async function handlePointerDown(e: PointerEvent) {
 
 async function handlePointerMove(e: PointerEvent) {
   if (!isPointerDown.value) return;
+  if (touchDragging) return;
   // 触摸没有 hover，手指抖动也比鼠标大；阈值放宽一点，避免轻点被当成拖拽。
   const isTouch = e.pointerType === 'touch';
   const threshold = isTouch ? 8 : 4;
@@ -221,8 +224,15 @@ async function handlePointerMove(e: PointerEvent) {
         // 兜底：改用 setPosition 手动跟随
       }
     }
-    // 触摸：Windows 把触摸提升成鼠标消息有延迟，startDragging 经常“拽不动”，
-    // 这里直接按指针位移手动跟随（保留指针捕获，持续收 pointermove）。
+    // 触摸：DOM 的 screenX 等于 clientX（窗口内坐标），窗口一移动就振荡，
+    // 无法用来跟随。交给后端用 Raw Input 的 HID 触点驱动窗口移动。
+    touchDragging = true;
+    const dpr = window.devicePixelRatio || 1;
+    void command('start_floating_drag', {
+      anchorX: initialWinX + e.clientX * dpr,
+      anchorY: initialWinY + e.clientY * dpr,
+    }).catch((err) => ftrace(`start_floating_drag failed: ${String(err)}`));
+    return;
   }
 
   // 兜底：若 OS 拖拽吞掉了 mouse-up，此后无按键的移动直接收尾，避免窗跟光标跑。
@@ -268,6 +278,10 @@ function handlePointerCancel(e: PointerEvent) {
     `pointercancel drag=${hasDragged} samples=${dragSamples} ` +
       `screen=${e.screenX.toFixed(1)},${e.screenY.toFixed(1)}`,
   );
+  if (touchDragging) {
+    touchDragging = false;
+    void command('stop_floating_drag').catch(() => {});
+  }
   handlePointerUp(e);
 }
 
@@ -276,6 +290,10 @@ function handleLostCapture() {
 }
 
 function handlePointerUp(e: PointerEvent) {
+  if (touchDragging) {
+    touchDragging = false;
+    void command('stop_floating_drag').catch(() => {});
+  }
   if (!isPointerDown.value) return;
   isPointerDown.value = false;
 
@@ -544,6 +562,7 @@ onUnmounted(() => {
   if (clickTimer) clearTimeout(clickTimer);
   window.removeEventListener('keydown', handleKeyDown);
   void command('stop_floating_menu_watch').catch(() => {});
+  void command('stop_floating_drag').catch(() => {});
 });
 </script>
 

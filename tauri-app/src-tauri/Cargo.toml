@@ -42,7 +42,7 @@ tokio = { version = "1", features = ["net", "time"] }
 tauri-build = { version = "2", features = [] }
 
 [target.'cfg(windows)'.dependencies]
-winapi = { version = "0.3", features = ["winuser", "dwmapi", "libloaderapi"] }
+winapi = { version = "0.3", features = ["winuser", "dwmapi", "libloaderapi", "hidpi"] }
 # fork：WinUHID 注入（LoadLibraryW/GetProcAddress）与悬浮窗定位/免激活（FindWindowW 等）。
 # 与 tauri 内部的 windows 0.62 同版本，HWND 类型互通，无需裸指针绕行。
 windows = { version = "0.62", features = [
