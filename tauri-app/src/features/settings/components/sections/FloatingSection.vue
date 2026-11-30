@@ -11,6 +11,7 @@ import {
   SelectValue,
 } from '@/shared/components/ui/select';
 import MD3Switch from '@/shared/components/ui/switch/MD3Switch.vue';
+import MD3Slider from '@/shared/components/ui/slider/MD3Slider.vue';
 import SettingRow from '../SettingRow.vue';
 
 const { t } = useI18n();
@@ -23,6 +24,8 @@ const floatingSendClick = ref('165,32');
 const floatingSendDblclick = ref('165,32');
 const floatingSendClickChord = ref<number[]>([165, 32]);
 const floatingSendDblclickChord = ref<number[]>([165, 32]);
+/** 非活跃（鼠标不在悬浮窗上）时的不透明度，1.0 = 不透明。 */
+const floatingIdleOpacity = ref(0.55);
 let floatingLoaded = false;
 
 const CHORD_OPTIONS = [
@@ -78,6 +81,10 @@ async function loadFloatingPrefs() {
     floatingSendDblclick.value = p.floatingSendDblclick || legacy;
     floatingSendClickChord.value = parseChord(floatingSendClick.value);
     floatingSendDblclickChord.value = parseChord(floatingSendDblclick.value);
+    const opacity = Number(p.floatingIdleOpacity);
+    floatingIdleOpacity.value = Number.isFinite(opacity)
+      ? Math.min(1, Math.max(0.1, opacity))
+      : 0.55;
     if (floatingSendClickChord.value.length === 0) {
       floatingSendClickChord.value = [165, 32];
       floatingSendClick.value = '165,32';
@@ -102,6 +109,7 @@ async function saveFloatingPrefs() {
       send: floatingSendClick.value,
       sendClick: floatingSendClick.value,
       sendDblclick: floatingSendDblclick.value,
+      idleOpacity: floatingIdleOpacity.value,
     });
     await emitToWindow('floating-window', 'floating-prefs-changed', {
       floatingVisible: floatingVisible.value,
@@ -110,6 +118,7 @@ async function saveFloatingPrefs() {
       floatingSend: floatingSendClick.value,
       floatingSendClick: floatingSendClick.value,
       floatingSendDblclick: floatingSendDblclick.value,
+      floatingIdleOpacity: floatingIdleOpacity.value,
     });
     if (!floatingVisible.value) {
       await command('hide_floating_window').catch(() => {});
@@ -120,6 +129,16 @@ async function saveFloatingPrefs() {
   } catch (e) {
     console.error('set_floating_prefs failed:', e);
   }
+}
+
+// 滑块拖动会连续触发，节流后再落盘并通知悬浮窗，避免每帧一次 invoke。
+let idleOpacityTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleIdleOpacitySave() {
+  if (idleOpacityTimer) clearTimeout(idleOpacityTimer);
+  idleOpacityTimer = setTimeout(() => {
+    idleOpacityTimer = null;
+    void saveFloatingPrefs();
+  }, 180);
 }
 
 onMounted(loadFloatingPrefs);
@@ -214,6 +233,31 @@ onMounted(loadFloatingPrefs);
           </div>
         </div>
       </div>
+    </div>
+
+    <div
+      class="bg-surface-bright/60 backdrop-blur-lg rounded-2xl p-4 shadow-xs border border-white/5"
+    >
+      <div class="flex items-center justify-between gap-4">
+        <div>
+          <h4 class="font-bold text-on-surface">
+            {{ t('settings.floating.idleOpacityLabel') }}
+          </h4>
+          <p class="text-xs text-on-surface-variant">
+            {{ t('settings.floating.idleOpacityDesc') }}
+          </p>
+        </div>
+        <span class="text-sm font-bold text-primary tabular-nums">
+          {{ Math.round(floatingIdleOpacity * 100) }}%
+        </span>
+      </div>
+      <MD3Slider
+        v-model="floatingIdleOpacity"
+        :min="0.1"
+        :max="1"
+        :step="0.05"
+        @update:model-value="scheduleIdleOpacitySave()"
+      />
     </div>
   </div>
 </template>

@@ -132,6 +132,9 @@ pub struct UiPrefs {
     /// 双击发送按键（逗号分隔十进制 VK，如 "165,32"）。
     #[serde(default = "default_send_key")]
     pub floating_send_dblclick: String,
+    /// 悬浮窗非活跃（鼠标不在其上）时的不透明度，1.0 表示完全不透明。
+    #[serde(default = "default_floating_idle_opacity")]
+    pub floating_idle_opacity: f32,
 }
 
 impl Default for UiPrefs {
@@ -145,6 +148,7 @@ impl Default for UiPrefs {
             floating_send: default_send_key(),
             floating_send_click: default_send_key(),
             floating_send_dblclick: default_send_key(),
+            floating_idle_opacity: default_floating_idle_opacity(),
         }
     }
 }
@@ -163,6 +167,11 @@ fn default_dblclick_action() -> String {
 
 fn default_send_key() -> String {
     "165,32".to_string()
+}
+
+/// 悬浮窗非活跃时的不透明度默认值（半透明但不至于看不清）。
+fn default_floating_idle_opacity() -> f32 {
+    0.55
 }
 
 pub fn load_ui_prefs() -> UiPrefs {

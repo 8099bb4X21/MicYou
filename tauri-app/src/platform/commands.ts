@@ -145,6 +145,7 @@ export interface Commands {
       send?: string;
       sendClick?: string;
       sendDblclick?: string;
+      idleOpacity?: number;
     };
     result: void;
   };
@@ -166,6 +167,8 @@ export interface FloatingPrefs {
   floatingSend: string;
   floatingSendClick: string;
   floatingSendDblclick: string;
+  /** 非活跃时的不透明度，1.0 = 完全不透明。 */
+  floatingIdleOpacity: number;
 }
 
 export type CommandName = keyof Commands;

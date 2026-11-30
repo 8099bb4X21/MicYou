@@ -110,6 +110,8 @@
       "sendKeyLabel": "Send key (multi-select)",
       "sendClickKeyLabel": "Click send key (multi-select)",
       "sendDblclickKeyLabel": "Dblclick send key (multi-select)",
+      "idleOpacityLabel": "Idle opacity",
+      "idleOpacityDesc": "Opacity when the pointer is not over the floating window",
       "keyLCtrl": "LCtrl",
       "keyRCtrl": "RCtrl",
       "keyLAlt": "LAlt",

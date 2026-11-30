@@ -110,6 +110,8 @@
       "sendKeyLabel": "发送按键（多选）",
       "sendClickKeyLabel": "单击发送按键（多选）",
       "sendDblclickKeyLabel": "双击发送按键（多选）",
+      "idleOpacityLabel": "半透明程度",
+      "idleOpacityDesc": "鼠标不在悬浮窗上时的不透明度，100% 为不透明",
       "keyLCtrl": "左Ctrl",
       "keyRCtrl": "右Ctrl",
       "keyLAlt": "左Alt",

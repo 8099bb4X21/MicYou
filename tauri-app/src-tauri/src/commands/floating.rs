@@ -444,6 +444,7 @@ pub fn set_floating_prefs(
     send: Option<String>,
     send_click: Option<String>,
     send_dblclick: Option<String>,
+    idle_opacity: Option<f64>,
 ) -> Result<(), String> {
     fn norm(v: &str, fallback: &str) -> String {
         match v {
@@ -463,5 +464,9 @@ pub fn set_floating_prefs(
     prefs.floating_send = click_norm.clone();
     prefs.floating_send_click = click_norm;
     prefs.floating_send_dblclick = dblclick_norm;
+    if let Some(v) = idle_opacity {
+        // 太透明会点不中，钳到 10%..100%。
+        prefs.floating_idle_opacity = v.clamp(0.1, 1.0) as f32;
+    }
     config::save_ui_prefs(&prefs)
 }

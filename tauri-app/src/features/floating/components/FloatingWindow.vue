@@ -89,12 +89,17 @@ function applyPrefs(p: {
   floatingSend?: string;
   floatingSendClick?: string;
   floatingSendDblclick?: string;
+  floatingIdleOpacity?: number;
 }) {
   clickAction.value = p.floatingClick || 'send';
   dblclickAction.value = p.floatingDblclick || 'toggle';
   const legacy = p.floatingSend || '165,32';
   sendClickKey.value = p.floatingSendClick || legacy;
   sendDblclickKey.value = p.floatingSendDblclick || legacy;
+  const opacity = Number(p.floatingIdleOpacity);
+  if (Number.isFinite(opacity)) {
+    idleOpacity.value = Math.min(1, Math.max(0.1, opacity));
+  }
 }
 
 async function loadFloatingPrefs() {
@@ -126,10 +131,11 @@ let initialWinY = 0;
 
 // 非活跃半透明：鼠标不在悬浮窗上时变淡；拖拽/菜单打开时保持不透明。
 // 悬浮窗是 WS_EX_NOACTIVATE，isFocused() 恒为 false，所以只能用悬停判断活跃。
-const IDLE_OPACITY = 0.55;
+const DEFAULT_IDLE_OPACITY = 0.55;
+const idleOpacity = ref(DEFAULT_IDLE_OPACITY);
 const isHovered = ref(false);
 const iconOpacity = computed(() =>
-  isHovered.value || isPointerDown.value || menuOpen.value ? 1 : IDLE_OPACITY,
+  isHovered.value || isPointerDown.value || menuOpen.value ? 1 : idleOpacity.value,
 );
 
 function handlePointerEnter() {
@@ -427,7 +433,7 @@ onMounted(async () => {
     onEvent('floating-prefs-changed', (prefs) => {
       applyPrefs(prefs);
       ftrace(
-        `floating prefs live: click=${clickAction.value} dbl=${dblclickAction.value} clickKey=${sendClickKey.value} dblclickKey=${sendDblclickKey.value}`,
+        `floating prefs live: click=${clickAction.value} dbl=${dblclickAction.value} clickKey=${sendClickKey.value} dblclickKey=${sendDblclickKey.value} opacity=${idleOpacity.value}`,
       );
     }),
   );
