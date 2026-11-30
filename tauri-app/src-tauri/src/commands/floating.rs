@@ -214,20 +214,107 @@ pub fn move_floating_window_delta(app: AppHandle, delta_x: f64, delta_y: f64) ->
     Ok(())
 }
 
-/// 开始监视右键菜单期间的外部点击（Windows 轮询按键状态）。
+/// 菜单监视期间用于接收触摸屏 Raw Input 的隐藏窗口。
+///
+/// 触摸被 Windows 提升成鼠标消息后 `GetAsyncKeyState` 读不到按键状态，
+/// 所以另开一条路：Raw Input（usage page 0x0D = digitizer）配合
+/// `RIDEV_INPUTSINK`，即使窗口没有焦点、不在触摸位置，也能收到 WM_INPUT。
+#[cfg(target_os = "windows")]
+unsafe fn create_touch_sink() -> (*mut winapi::shared::windef::HWND__, bool) {
+    use winapi::um::libloaderapi::GetModuleHandleW;
+    use winapi::um::winuser::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, RegisterRawInputDevices,
+        RAWINPUTDEVICE, RIDEV_INPUTSINK, WNDCLASSW, WS_POPUP,
+    };
+
+    let class_name: Vec<u16> = "MicYouTouchSink\0".encode_utf16().collect();
+    let hinstance = GetModuleHandleW(std::ptr::null());
+    let wc = WNDCLASSW {
+        style: 0,
+        lpfnWndProc: Some(DefWindowProcW),
+        cbClsExtra: 0,
+        cbWndExtra: 0,
+        hInstance: hinstance,
+        hIcon: std::ptr::null_mut(),
+        hCursor: std::ptr::null_mut(),
+        hbrBackground: std::ptr::null_mut(),
+        lpszMenuName: std::ptr::null(),
+        lpszClassName: class_name.as_ptr(),
+    };
+    // 重复注册同一类名会失败，说明已经注册过，直接用即可。
+    RegisterClassW(&wc);
+
+    let hwnd = CreateWindowExW(
+        0,
+        class_name.as_ptr(),
+        class_name.as_ptr(),
+        WS_POPUP,
+        0,
+        0,
+        0,
+        0,
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        hinstance,
+        std::ptr::null_mut(),
+    );
+    if hwnd.is_null() {
+        log::warn!(
+            "touch sink: CreateWindowExW failed: {}",
+            std::io::Error::last_os_error()
+        );
+        return (std::ptr::null_mut(), false);
+    }
+
+    // 0x04 = touch screen，0x02 = pen；不注册 0x05（触摸板），否则移动光标就会关菜单。
+    let devices = [
+        RAWINPUTDEVICE {
+            usUsagePage: 0x0D,
+            usUsage: 0x04,
+            dwFlags: RIDEV_INPUTSINK,
+            hwndTarget: hwnd,
+        },
+        RAWINPUTDEVICE {
+            usUsagePage: 0x0D,
+            usUsage: 0x02,
+            dwFlags: RIDEV_INPUTSINK,
+            hwndTarget: hwnd,
+        },
+    ];
+    let ok = RegisterRawInputDevices(
+        devices.as_ptr(),
+        devices.len() as u32,
+        std::mem::size_of::<RAWINPUTDEVICE>() as u32,
+    );
+    if ok == 0 {
+        log::warn!(
+            "touch sink: RegisterRawInputDevices failed: {}",
+            std::io::Error::last_os_error()
+        );
+        DestroyWindow(hwnd);
+        return (std::ptr::null_mut(), false);
+    }
+    (hwnd, true)
+}
+
+/// 开始监视右键菜单期间的外部点击。
 ///
 /// 悬浮窗是 WS_EX_NOACTIVATE，永远拿不到焦点，因此没有 blur 可用。
-/// 这里起一个后台线程轮询鼠标按键：菜单打开后点窗口外就发
-/// `floating-menu-dismiss`，前端据此收起菜单并恢复窗口尺寸。
+/// 这里起一个后台线程同时盯两种输入：
+/// - 鼠标按键（GetAsyncKeyState 轮询），点在窗口外才收起菜单；
+/// - 触摸屏接触（Raw Input 的 WM_INPUT），触摸提升成鼠标后读不到按键状态，
+///   所以只要菜单开着又碰到屏幕就收起（点在图标上时前端本来也会关）。
 #[tauri::command]
 pub fn start_floating_menu_watch(app: AppHandle) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
         use tauri::Emitter;
         use winapi::shared::windef::{HWND__, POINT, RECT};
         use winapi::um::winuser::{
-            GetAsyncKeyState, GetCursorPos, GetWindowRect, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+            GetAsyncKeyState, GetCursorPos, GetWindowRect, PeekMessageW, MSG, PM_REMOVE, VK_LBUTTON,
+            VK_MBUTTON, VK_RBUTTON, WM_INPUT,
         };
 
         let win = app
@@ -244,6 +331,10 @@ pub fn start_floating_menu_watch(app: AppHandle) -> Result<(), String> {
             // 高字节：当前按住；低字节：上次查询后按下过（能捕捉极短点击）。
             let pressed = |vk: i32| unsafe { (GetAsyncKeyState(vk) as u16 & 0x8001) != 0 };
             let any_pressed = || pressed(VK_LBUTTON) || pressed(VK_RBUTTON) || pressed(VK_MBUTTON);
+
+            // 触摸屏接触的旁路；建不出来就退回纯鼠标逻辑。
+            let (touch_hwnd, touch_ready) = unsafe { create_touch_sink() };
+            let started = Instant::now();
 
             // 先等打开菜单那一次按键完全抬起，避免把它误判成“点外面”。
             let mut clean = 0u8;
@@ -265,6 +356,29 @@ pub fn start_floating_menu_watch(app: AppHandle) -> Result<(), String> {
                     }
                     None => break,
                 }
+
+                // 触摸：WM_INPUT 只代表“有接触”，不解析坐标。
+                if touch_ready {
+                    let mut msg: MSG = unsafe { std::mem::zeroed() };
+                    let mut touched = false;
+                    while unsafe { PeekMessageW(&mut msg, touch_hwnd, 0, 0, PM_REMOVE) } != 0 {
+                        if msg.message == WM_INPUT {
+                            touched = true;
+                        }
+                    }
+                    // 长按打开菜单时手指可能还停在图标上；等它抬起来再布防，
+                    // 否则手指轻微移动就会被判成“点了别处”。代价是 0.7s 内的触摸不生效。
+                    if touched && started.elapsed() > Duration::from_millis(700) {
+                        log::info!(target: "floating", "menu dismiss: touch input");
+                        let _ = app_thread.emit_to(
+                            FLOATING_WINDOW_LABEL,
+                            FLOATING_MENU_DISMISS_EVENT,
+                            (),
+                        );
+                        break;
+                    }
+                }
+
                 let hit = any_pressed();
                 if !armed {
                     if hit {
@@ -294,7 +408,11 @@ pub fn start_floating_menu_watch(app: AppHandle) -> Result<(), String> {
                         break;
                     }
                 }
-                std::thread::sleep(std::time::Duration::from_millis(30));
+                std::thread::sleep(Duration::from_millis(30));
+            }
+
+            if touch_ready && !touch_hwnd.is_null() {
+                unsafe { winapi::um::winuser::DestroyWindow(touch_hwnd) };
             }
         });
         Ok(())

@@ -128,6 +128,8 @@ let startScreenX = 0;
 let startScreenY = 0;
 let initialWinX = 0;
 let initialWinY = 0;
+/** 指针按下时异步取窗口原点的 Promise；触摸手动拖拽前必须等它完成。 */
+let initialPosReady: Promise<void> | null = null;
 
 // 非活跃半透明：鼠标不在悬浮窗上时变淡；拖拽/菜单打开时保持不透明。
 // 悬浮窗是 WS_EX_NOACTIVATE，isFocused() 恒为 false，所以只能用悬停判断活跃。
@@ -161,13 +163,15 @@ async function handlePointerDown(e: PointerEvent) {
   startScreenX = e.screenX;
   startScreenY = e.screenY;
 
-  try {
-    const pos = await appWindow.outerPosition();
-    initialWinX = pos.x;
-    initialWinY = pos.y;
-  } catch (err) {
-    console.error('get outerPosition failed:', err);
-  }
+  initialPosReady = appWindow
+    .outerPosition()
+    .then((pos) => {
+      initialWinX = pos.x;
+      initialWinY = pos.y;
+    })
+    .catch((err) => {
+      console.error('get outerPosition failed:', err);
+    });
 
   const el = e.currentTarget as HTMLElement;
   try {
@@ -179,26 +183,34 @@ async function handlePointerDown(e: PointerEvent) {
 
 async function handlePointerMove(e: PointerEvent) {
   if (!isPointerDown.value) return;
+  // 触摸没有 hover，手指抖动也比鼠标大；阈值放宽一点，避免轻点被当成拖拽。
+  const isTouch = e.pointerType === 'touch';
+  const threshold = isTouch ? 8 : 4;
   const dx = e.screenX - startScreenX;
   const dy = e.screenY - startScreenY;
 
-  if (!hasDragged && (Math.abs(dx) > 4 || Math.abs(dy) > 4)) {
+  if (!hasDragged && (Math.abs(dx) > threshold || Math.abs(dy) > threshold)) {
     hasDragged = true;
-    ftrace('drag start');
-    // 先放掉指针捕获再交 OS 拖拽，否则 mouse-up 被吞，下一次点击被当成拖拽收尾。
-    try {
-      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-    } catch {
-      /* 未捕获时忽略 */
+    ftrace(`drag start (${e.pointerType})`);
+    if (!isTouch) {
+      // 鼠标/笔走 OS 拖拽：更跟手。
+      // 先放掉指针捕获再交 OS 拖拽，否则 mouse-up 被吞，下一次点击被当成拖拽收尾。
+      try {
+        (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+      } catch {
+        /* 未捕获时忽略 */
+      }
+      try {
+        await appWindow.startDragging();
+        ftrace('drag startDragging ok');
+        return;
+      } catch (err) {
+        ftrace(`drag startDragging failed: ${String(err)}`);
+        // 兜底：改用 setPosition 手动跟随
+      }
     }
-    try {
-      await appWindow.startDragging();
-      ftrace('drag startDragging ok');
-      return;
-    } catch (err) {
-      ftrace(`drag startDragging failed: ${String(err)}`);
-      // 兜底：改用 setPosition 手动跟随
-    }
+    // 触摸：Windows 把触摸提升成鼠标消息有延迟，startDragging 经常“拽不动”，
+    // 这里直接按指针位移手动跟随（保留指针捕获，持续收 pointermove）。
   }
 
   // 兜底：若 OS 拖拽吞掉了 mouse-up，此后无按键的移动直接收尾，避免窗跟光标跑。
@@ -208,6 +220,11 @@ async function handlePointerMove(e: PointerEvent) {
       hasDragged = false;
       ftrace('drag auto-release (no buttons)');
       return;
+    }
+    // 第一次真正移动前先拿到窗口原点，否则会从 (0,0) 开始跳。
+    if (initialPosReady) {
+      await initialPosReady;
+      initialPosReady = null;
     }
     const scale = window.devicePixelRatio || 1;
     try {
