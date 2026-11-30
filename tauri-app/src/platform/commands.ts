@@ -153,6 +153,9 @@ export interface Commands {
   send_remote_key_once: { args: { key?: string }; result: void };
   import_winuhid_dll: { args: { path: string }; result: boolean };
   log_floating: { args: { msg: string }; result: void };
+  /** 右键菜单打开期间监听窗口外点击（Windows 轮询），命中后发 floating-menu-dismiss。 */
+  start_floating_menu_watch: { args: NoArgs; result: void };
+  stop_floating_menu_watch: { args: NoArgs; result: void };
 }
 
 /** fork：ui.json 中的悬浮窗偏好（get_floating_prefs 的返回形状）。 */

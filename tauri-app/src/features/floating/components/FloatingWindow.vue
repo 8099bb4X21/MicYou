@@ -5,6 +5,8 @@
     @pointermove="handlePointerMove"
     @pointerup="handlePointerUp"
     @pointercancel="handlePointerUp"
+    @pointerenter="handlePointerEnter"
+    @pointerleave="handlePointerLeave"
     @dblclick="handleDoubleClick"
     @contextmenu.prevent="handleContextMenu"
   >
@@ -12,6 +14,7 @@
       viewBox="0 0 40 40"
       class="floating-svg"
       xmlns="http://www.w3.org/2000/svg"
+      :style="{ opacity: iconOpacity }"
     >
       <!-- Static square blue background -->
       <rect x="1" y="1" width="38" height="38" rx="10" fill="#2563eb" fill-opacity="0.92" />
@@ -51,7 +54,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { appWindow, command, emitToWindow, onEvent } from '@/platform';
 import { useTheme } from '@/features/theme/composables/useTheme';
@@ -114,12 +117,28 @@ const menuY = ref(0);
 let clickTimer: ReturnType<typeof setTimeout> | null = null;
 
 // 指针拖拽与点击处理
-let isPointerDown = false;
+const isPointerDown = ref(false);
 let hasDragged = false;
 let startScreenX = 0;
 let startScreenY = 0;
 let initialWinX = 0;
 let initialWinY = 0;
+
+// 非活跃半透明：鼠标不在悬浮窗上时变淡；拖拽/菜单打开时保持不透明。
+// 悬浮窗是 WS_EX_NOACTIVATE，isFocused() 恒为 false，所以只能用悬停判断活跃。
+const IDLE_OPACITY = 0.55;
+const isHovered = ref(false);
+const iconOpacity = computed(() =>
+  isHovered.value || isPointerDown.value || menuOpen.value ? 1 : IDLE_OPACITY,
+);
+
+function handlePointerEnter() {
+  isHovered.value = true;
+}
+
+function handlePointerLeave() {
+  isHovered.value = false;
+}
 
 async function handlePointerDown(e: PointerEvent) {
   if (e.button !== 0) return;
@@ -131,7 +150,7 @@ async function handlePointerDown(e: PointerEvent) {
     return;
   }
   ftrace(`pointerdown btn=0 x=${e.screenX} y=${e.screenY}`);
-  isPointerDown = true;
+  isPointerDown.value = true;
   hasDragged = false;
   startScreenX = e.screenX;
   startScreenY = e.screenY;
@@ -153,7 +172,7 @@ async function handlePointerDown(e: PointerEvent) {
 }
 
 async function handlePointerMove(e: PointerEvent) {
-  if (!isPointerDown) return;
+  if (!isPointerDown.value) return;
   const dx = e.screenX - startScreenX;
   const dy = e.screenY - startScreenY;
 
@@ -179,7 +198,7 @@ async function handlePointerMove(e: PointerEvent) {
   // 兜底：若 OS 拖拽吞掉了 mouse-up，此后无按键的移动直接收尾，避免窗跟光标跑。
   if (hasDragged) {
     if (e.buttons === 0) {
-      isPointerDown = false;
+      isPointerDown.value = false;
       hasDragged = false;
       ftrace('drag auto-release (no buttons)');
       return;
@@ -197,8 +216,8 @@ async function handlePointerMove(e: PointerEvent) {
 }
 
 function handlePointerUp(e: PointerEvent) {
-  if (!isPointerDown) return;
-  isPointerDown = false;
+  if (!isPointerDown.value) return;
+  isPointerDown.value = false;
 
   const el = e.currentTarget as HTMLElement;
   try {
@@ -299,7 +318,7 @@ async function handleContextMenu(e: MouseEvent) {
   } catch {
     /* 状态刷新失败沿用旧值 */
   }
-  // 放大窗口容纳菜单，关闭时恢复 80x80。
+  // 放大窗口容纳菜单，关闭时恢复 56x56。
   try {
     await appWindow.setLogicalSize(220, 300);
     const outer = await appWindow.outerSize();
@@ -314,6 +333,13 @@ async function handleContextMenu(e: MouseEvent) {
   menuY.value = Math.min(Math.max(0, baseY), 300 - 220);
   menuOpen.value = true;
   ftrace(`menu open at ${menuX.value},${menuY.value}`);
+  // 窗口无焦点（NOACTIVATE），点外面收不到 blur，改由后端轮询鼠标按键。
+  try {
+    await command('start_floating_menu_watch');
+    ftrace('menu watch started');
+  } catch (e) {
+    ftrace(`menu watch start failed: ${String(e)}`);
+  }
   // DOM 自检：菜单是否真的渲染出来了。
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
@@ -334,8 +360,14 @@ async function handleContextMenu(e: MouseEvent) {
 async function closeMenu() {
   if (!menuOpen.value) return;
   menuOpen.value = false;
+  // 先停监视线程再缩窗，避免轮询拿到放大后的旧矩形。
   try {
-    await appWindow.setLogicalSize(80, 80);
+    await command('stop_floating_menu_watch');
+  } catch (e) {
+    ftrace(`menu watch stop failed: ${String(e)}`);
+  }
+  try {
+    await appWindow.setLogicalSize(56, 56);
     ftrace('menu restore ok');
   } catch (e) {
     ftrace(`menu restore failed: ${String(e)}`);
@@ -399,6 +431,13 @@ onMounted(async () => {
       );
     }),
   );
+  // 后端监听到“点窗口外”，收起菜单并恢复窗口尺寸。
+  await track(
+    onEvent('floating-menu-dismiss', () => {
+      ftrace('menu dismiss event');
+      void closeMenu();
+    }),
+  );
   await loadFloatingPrefs();
   await track(
     onEvent('device-connected', () => {
@@ -435,6 +474,7 @@ onMounted(async () => {
 onUnmounted(() => {
   if (clickTimer) clearTimeout(clickTimer);
   window.removeEventListener('keydown', handleKeyDown);
+  void command('stop_floating_menu_watch').catch(() => {});
 });
 </script>
 
@@ -475,6 +515,8 @@ html, body, #app {
   display: block;
   user-select: none;
   pointer-events: none;
+  /* 非活跃半透明（鼠标移出变淡）的过渡 */
+  transition: opacity 160ms ease;
 }
 
 .floating-menu {

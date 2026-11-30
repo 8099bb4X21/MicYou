@@ -3467,6 +3467,7 @@ dependencies = [
  "log",
  "micyou-core",
  "objc",
+ "parking_lot",
  "serde",
  "serde_json",
  "tauri",
@@ -3477,11 +3478,13 @@ dependencies = [
  "tauri-plugin-log",
  "tauri-plugin-notification",
  "tauri-plugin-opener",
+ "tokio",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-plasma",
  "winapi",
  "window-vibrancy 0.7.1",
+ "windows",
 ]
 
 [[package]]

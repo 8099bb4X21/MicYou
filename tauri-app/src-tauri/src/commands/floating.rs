@@ -26,6 +26,13 @@ use tauri::{AppHandle, Manager, Runtime, State};
 
 pub const FLOATING_WINDOW_LABEL: &str = "floating-window";
 
+/// 悬浮窗右键菜单被“窗口外点击”收起时发给前端的通知。
+pub const FLOATING_MENU_DISMISS_EVENT: &str = "floating-menu-dismiss";
+
+/// 菜单外部点击监视的代号令牌：同一时刻只保留一个监视线程，
+/// 重复 start 或 stop 都会让旧线程在下一轮退出。
+static MENU_WATCH_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// 泛型版：供托盘/浮窗菜单等泛型上下文调用（具体命令转调它，避免运行时类型统一）。
 pub fn ensure_floating_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     if app.get_webview_window(FLOATING_WINDOW_LABEL).is_some() {
@@ -41,7 +48,8 @@ fn show_floating_window_built<R: Runtime>(app: &AppHandle<R>) -> Result<(), Stri
         tauri::WebviewUrl::App("#/floating-window".into()),
     )
     .title("MicYouFloating")
-    .inner_size(80.0, 80.0)
+    // 与图标同尺寸（SVG 52px + 四周各 2px 余量），避免透明边吞掉鼠标事件。
+    .inner_size(56.0, 56.0)
     .resizable(false)
     .decorations(false)
     .transparent(true)
@@ -186,6 +194,106 @@ pub fn move_floating_window_delta(app: AppHandle, delta_x: f64, delta_y: f64) ->
             )));
         }
     }
+    Ok(())
+}
+
+/// 开始监视右键菜单期间的外部点击（Windows 轮询按键状态）。
+///
+/// 悬浮窗是 WS_EX_NOACTIVATE，永远拿不到焦点，因此没有 blur 可用。
+/// 这里起一个后台线程轮询鼠标按键：菜单打开后点窗口外就发
+/// `floating-menu-dismiss`，前端据此收起菜单并恢复窗口尺寸。
+#[tauri::command]
+pub fn start_floating_menu_watch(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::sync::atomic::Ordering;
+        use tauri::Emitter;
+        use winapi::shared::windef::{HWND__, POINT, RECT};
+        use winapi::um::winuser::{
+            GetAsyncKeyState, GetCursorPos, GetWindowRect, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+        };
+
+        let win = app
+            .get_webview_window(FLOATING_WINDOW_LABEL)
+            .ok_or_else(|| "floating window not found".to_string())?;
+        let hwnd = win.hwnd().map_err(|e| e.to_string())?;
+        // 原始指针不是 Send，线程里只带 isize，进去再转回句柄。
+        let hwnd_raw = hwnd.0 as isize;
+
+        let gen = MENU_WATCH_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        let app_thread = app.clone();
+
+        std::thread::spawn(move || {
+            // 高字节：当前按住；低字节：上次查询后按下过（能捕捉极短点击）。
+            let pressed = |vk: i32| unsafe { (GetAsyncKeyState(vk) as u16 & 0x8001) != 0 };
+            let any_pressed = || pressed(VK_LBUTTON) || pressed(VK_RBUTTON) || pressed(VK_MBUTTON);
+
+            // 先等打开菜单那一次按键完全抬起，避免把它误判成“点外面”。
+            let mut clean = 0u8;
+            let mut armed = false;
+            loop {
+                if MENU_WATCH_GEN.load(Ordering::SeqCst) != gen {
+                    break;
+                }
+                match app_thread.get_webview_window(FLOATING_WINDOW_LABEL) {
+                    Some(w) if w.is_visible().unwrap_or(true) => {}
+                    Some(_) => {
+                        // 菜单开着时窗口被隐藏：让前端复位，避免再显示时卡在放大状态。
+                        let _ = app_thread.emit_to(
+                            FLOATING_WINDOW_LABEL,
+                            FLOATING_MENU_DISMISS_EVENT,
+                            (),
+                        );
+                        break;
+                    }
+                    None => break,
+                }
+                let hit = any_pressed();
+                if !armed {
+                    if hit {
+                        clean = 0;
+                    } else {
+                        clean += 1;
+                        armed = clean >= 2;
+                    }
+                } else if hit {
+                    let mut pt: POINT = unsafe { std::mem::zeroed() };
+                    let mut rect: RECT = unsafe { std::mem::zeroed() };
+                    let outside = unsafe {
+                        GetCursorPos(&mut pt) == 0
+                            || GetWindowRect(hwnd_raw as *mut HWND__, &mut rect) == 0
+                            || pt.x < rect.left
+                            || pt.x >= rect.right
+                            || pt.y < rect.top
+                            || pt.y >= rect.bottom
+                    };
+                    if outside {
+                        log::info!(target: "floating", "menu dismiss: click outside window");
+                        let _ = app_thread.emit_to(
+                            FLOATING_WINDOW_LABEL,
+                            FLOATING_MENU_DISMISS_EVENT,
+                            (),
+                        );
+                        break;
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+        });
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        // 非 Windows 平台暂无全局点击监听，保持原行为（点窗口内关闭）。
+        let _ = app;
+        Ok(())
+    }
+}
+
+/// 停止外部点击监视（菜单收起时调用）；重复调用安全。
+#[tauri::command]
+pub fn stop_floating_menu_watch() -> Result<(), String> {
+    MENU_WATCH_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
 

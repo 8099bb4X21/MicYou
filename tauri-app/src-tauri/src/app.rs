@@ -171,6 +171,8 @@ pub fn run() {
             commands::floating::send_remote_key_once,
             commands::floating::import_winuhid_dll,
             commands::floating::log_floating,
+            commands::floating::start_floating_menu_watch,
+            commands::floating::stop_floating_menu_watch,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

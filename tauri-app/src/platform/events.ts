@@ -30,6 +30,8 @@ export interface AppEvents {
   'remote-key-driver-missing': unknown;
   /** fork：悬浮窗触发启停后的通知（主窗/设置刷新状态）。 */
   'floating-toggled': unknown;
+  /** fork：右键菜单打开期间点到窗口外，通知悬浮窗收起菜单。 */
+  'floating-menu-dismiss': unknown;
 }
 
 export type EventName = keyof AppEvents;
