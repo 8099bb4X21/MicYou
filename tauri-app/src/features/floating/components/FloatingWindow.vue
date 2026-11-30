@@ -124,6 +124,8 @@ let clickTimer: ReturnType<typeof setTimeout> | null = null;
 // 指针拖拽与点击处理
 const isPointerDown = ref(false);
 let hasDragged = false;
+/** 触摸拖拽走后端光标跟随，不再用 DOM 坐标。 */
+let touchDragging = false;
 let startScreenX = 0;
 let startScreenY = 0;
 let initialWinX = 0;
@@ -150,6 +152,11 @@ function handlePointerLeave() {
 
 async function handlePointerDown(e: PointerEvent) {
   if (e.button !== 0) return;
+  // 触摸落在窗口内（含菜单项）时先认领，避免后端把这次接触当成“点在外面”
+  // 而在 click 之前把菜单收掉。
+  if (e.pointerType === 'touch') {
+    void command('hold_floating_menu').catch(() => {});
+  }
   // 菜单开着时：菜单内走按钮自身 click，菜单外只关菜单，都不计入单击。
   if (menuOpen.value) {
     if (!(e.target as HTMLElement).closest?.('.floating-menu')) {
@@ -183,6 +190,8 @@ async function handlePointerDown(e: PointerEvent) {
 
 async function handlePointerMove(e: PointerEvent) {
   if (!isPointerDown.value) return;
+  // 触摸拖拽由后端按光标驱动，DOM 这边不再自己算位置。
+  if (touchDragging) return;
   // 触摸没有 hover，手指抖动也比鼠标大；阈值放宽一点，避免轻点被当成拖拽。
   const isTouch = e.pointerType === 'touch';
   const threshold = isTouch ? 8 : 4;
@@ -209,8 +218,13 @@ async function handlePointerMove(e: PointerEvent) {
         // 兜底：改用 setPosition 手动跟随
       }
     }
-    // 触摸：Windows 把触摸提升成鼠标消息有延迟，startDragging 经常“拽不动”，
-    // 这里直接按指针位移手动跟随（保留指针捕获，持续收 pointermove）。
+    // 触摸：DOM 的 screenX 在窗口移动后会失真（WebView 缓存的窗口原点过期），
+    // 表现为抖动、拖很远只走一小段。改为让后端按光标位移直接移动窗口。
+    touchDragging = true;
+    void command('start_floating_drag').catch((err) => {
+      ftrace(`start_floating_drag failed: ${String(err)}`);
+    });
+    return;
   }
 
   // 兜底：若 OS 拖拽吞掉了 mouse-up，此后无按键的移动直接收尾，避免窗跟光标跑。
@@ -239,6 +253,10 @@ async function handlePointerMove(e: PointerEvent) {
 }
 
 function handlePointerUp(e: PointerEvent) {
+  if (touchDragging) {
+    touchDragging = false;
+    void command('stop_floating_drag').catch(() => {});
+  }
   if (!isPointerDown.value) return;
   isPointerDown.value = false;
 
@@ -507,6 +525,7 @@ onUnmounted(() => {
   if (clickTimer) clearTimeout(clickTimer);
   window.removeEventListener('keydown', handleKeyDown);
   void command('stop_floating_menu_watch').catch(() => {});
+  void command('stop_floating_drag').catch(() => {});
 });
 </script>
 

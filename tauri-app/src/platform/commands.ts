@@ -165,6 +165,11 @@ export interface Commands {
   /** 右键菜单打开期间监听窗口外点击（Windows 轮询），命中后发 floating-menu-dismiss。 */
   start_floating_menu_watch: { args: NoArgs; result: void };
   stop_floating_menu_watch: { args: NoArgs; result: void };
+  /** 触摸落在悬浮窗内，取消待定的“点外面收起菜单”。 */
+  hold_floating_menu: { args: NoArgs; result: void };
+  /** 触摸拖拽：后端按光标位移直接移动窗口（DOM 坐标在窗口移动时会失真）。 */
+  start_floating_drag: { args: NoArgs; result: void };
+  stop_floating_drag: { args: NoArgs; result: void };
 
   // macOS chrome: the app menu, the native window controls and the Dock badge.
   // The backend ignores all three on other platforms.

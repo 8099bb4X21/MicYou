@@ -33,6 +33,12 @@ pub const FLOATING_MENU_DISMISS_EVENT: &str = "floating-menu-dismiss";
 /// 重复 start 或 stop 都会让旧线程在下一轮退出。
 static MENU_WATCH_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// 触摸落在悬浮窗内时由前端自增，用来取消“触摸点在外面”的收起动作。
+static MENU_HOLD_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 触摸拖拽的代号令牌：start 自增让旧线程退出，stop 也自增。
+static DRAG_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// 泛型版：供托盘/浮窗菜单等泛型上下文调用（具体命令转调它，避免运行时类型统一）。
 pub fn ensure_floating_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
     if app.get_webview_window(FLOATING_WINDOW_LABEL).is_some() {
@@ -339,6 +345,11 @@ pub fn start_floating_menu_watch(app: AppHandle) -> Result<(), String> {
             // 先等打开菜单那一次按键完全抬起，避免把它误判成“点外面”。
             let mut clean = 0u8;
             let mut armed = false;
+            // 待确认的触摸收起（时间戳 + 当时的 hold 代号）。
+            let mut pending_touch: Option<(Instant, u64)> = None;
+            // 前端认领过这次触摸后，短时间内不再把后续接触当成“点外面”
+            // （手指按在菜单项上时的轻微移动也会产生 WM_INPUT）。
+            let mut suppress_until: Option<Instant> = None;
             loop {
                 if MENU_WATCH_GEN.load(Ordering::SeqCst) != gen {
                     break;
@@ -358,6 +369,9 @@ pub fn start_floating_menu_watch(app: AppHandle) -> Result<(), String> {
                 }
 
                 // 触摸：WM_INPUT 只代表“有接触”，不解析坐标。
+                // 不能立刻收起：点在菜单项上也会产生接触，而前端要先拿到这次
+                // pointerdown 才能决定是不是“点在外面”。所以延迟 150ms 确认，
+                // 期间前端只要调用 hold_floating_menu 就取消。
                 if touch_ready {
                     let mut msg: MSG = unsafe { std::mem::zeroed() };
                     let mut touched = false;
@@ -368,14 +382,32 @@ pub fn start_floating_menu_watch(app: AppHandle) -> Result<(), String> {
                     }
                     // 长按打开菜单时手指可能还停在图标上；等它抬起来再布防，
                     // 否则手指轻微移动就会被判成“点了别处”。代价是 0.7s 内的触摸不生效。
-                    if touched && started.elapsed() > Duration::from_millis(700) {
-                        log::info!(target: "floating", "menu dismiss: touch input");
-                        let _ = app_thread.emit_to(
-                            FLOATING_WINDOW_LABEL,
-                            FLOATING_MENU_DISMISS_EVENT,
-                            (),
-                        );
-                        break;
+                    let suppressed = suppress_until
+                        .map(|until| until > Instant::now())
+                        .unwrap_or(false);
+                    if touched
+                        && !suppressed
+                        && started.elapsed() > Duration::from_millis(700)
+                        && pending_touch.is_none()
+                    {
+                        pending_touch = Some((Instant::now(), MENU_HOLD_GEN.load(Ordering::SeqCst)));
+                    }
+                }
+
+                if let Some((at, hold_at)) = pending_touch {
+                    if at.elapsed() > Duration::from_millis(150) {
+                        if MENU_HOLD_GEN.load(Ordering::SeqCst) == hold_at {
+                            log::info!(target: "floating", "menu dismiss: touch input");
+                            let _ = app_thread.emit_to(
+                                FLOATING_WINDOW_LABEL,
+                                FLOATING_MENU_DISMISS_EVENT,
+                                (),
+                            );
+                            break;
+                        }
+                        // 触摸落在窗口内，前端已认领，不算“点外面”。
+                        pending_touch = None;
+                        suppress_until = Some(Instant::now() + Duration::from_millis(800));
                     }
                 }
 
@@ -429,6 +461,101 @@ pub fn start_floating_menu_watch(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn stop_floating_menu_watch() -> Result<(), String> {
     MENU_WATCH_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+/// 触摸落在悬浮窗内（含菜单项）时调用，取消“点在外面”的待定收起。
+#[tauri::command]
+pub fn hold_floating_menu() -> Result<(), String> {
+    MENU_HOLD_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    Ok(())
+}
+
+/// 触摸拖拽开始：后台线程按鼠标光标位移直接移动窗口。
+///
+/// 触摸拖动不能用 DOM 的 screenX：窗口一移动，WebView 缓存的窗口原点就过期，
+/// 坐标会来回跳（表现为图标抖动、拖很远只走一小段）。Windows 触摸会把光标带到
+/// 触点，这里直接读 `GetCursorPos` 的增量并 `SetWindowPos`，不经过 IPC 往返。
+#[tauri::command]
+pub fn start_floating_drag(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::sync::atomic::Ordering;
+        use winapi::shared::windef::{HWND__, POINT, RECT};
+        use winapi::um::winuser::{
+            GetCursorPos, GetWindowRect, SetWindowPos, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE,
+            SWP_NOSIZE, SWP_NOZORDER,
+        };
+
+        let win = app
+            .get_webview_window(FLOATING_WINDOW_LABEL)
+            .ok_or_else(|| "floating window not found".to_string())?;
+        let hwnd = win.hwnd().map_err(|e| e.to_string())?;
+        let hwnd_raw = hwnd.0 as isize;
+
+        let gen = DRAG_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+        std::thread::spawn(move || {
+            let mut last: POINT = unsafe { std::mem::zeroed() };
+            let mut rect: RECT = unsafe { std::mem::zeroed() };
+            unsafe {
+                if GetCursorPos(&mut last) == 0
+                    || GetWindowRect(hwnd_raw as *mut HWND__, &mut rect) == 0
+                {
+                    log::warn!(target: "floating", "drag: cannot read cursor/window");
+                    return;
+                }
+            }
+            let mut x = rect.left;
+            let mut y = rect.top;
+            let started = std::time::Instant::now();
+            let mut moved = 0i64;
+            loop {
+                if DRAG_GEN.load(Ordering::SeqCst) != gen {
+                    break;
+                }
+                if started.elapsed() > std::time::Duration::from_secs(30) {
+                    break;
+                }
+                let mut pt: POINT = unsafe { std::mem::zeroed() };
+                if unsafe { GetCursorPos(&mut pt) } == 0 {
+                    break;
+                }
+                let dx = pt.x - last.x;
+                let dy = pt.y - last.y;
+                if dx != 0 || dy != 0 {
+                    last = pt;
+                    x += dx;
+                    y += dy;
+                    moved += (dx.abs() + dy.abs()) as i64;
+                    unsafe {
+                        SetWindowPos(
+                            hwnd_raw as *mut HWND__,
+                            std::ptr::null_mut(),
+                            x,
+                            y,
+                            0,
+                            0,
+                            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                        );
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(8));
+            }
+            log::info!(target: "floating", "drag end: moved {moved}px");
+        });
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        Ok(())
+    }
+}
+
+/// 触摸拖拽结束；重复调用安全。
+#[tauri::command]
+pub fn stop_floating_drag() -> Result<(), String> {
+    DRAG_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
 

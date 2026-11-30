@@ -255,6 +255,9 @@ pub fn run() {
             commands::floating::log_floating,
             commands::floating::start_floating_menu_watch,
             commands::floating::stop_floating_menu_watch,
+            commands::floating::hold_floating_menu,
+            commands::floating::start_floating_drag,
+            commands::floating::stop_floating_drag,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
