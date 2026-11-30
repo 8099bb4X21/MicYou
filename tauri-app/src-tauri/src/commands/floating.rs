@@ -256,7 +256,7 @@ unsafe fn touch_drag_loop(gen: u64, hwnd_raw: isize, anchor_x: f64, anchor_y: f6
             let sc = touch_scale(hwnd, &preparsed);
             scale = Some(sc);
             last = Some(if sc.2 {
-                (vy as f64, vx as f64)
+                (vy as f64, -(vx as f64))
             } else {
                 (vx as f64, vy as f64)
             });
@@ -270,7 +270,7 @@ unsafe fn touch_drag_loop(gen: u64, hwnd_raw: isize, anchor_x: f64, anchor_y: f6
         let (kx, ky, rotated) = scale.unwrap_or((1.0, 1.0, false));
         // 面板旋转 90°：设备 Y 是屏幕 X，设备 X 是屏幕 Y。
         let (ux, uy) = if rotated {
-            (vy as f64, vx as f64)
+            (vy as f64, -(vx as f64))
         } else {
             (vx as f64, vy as f64)
         };
