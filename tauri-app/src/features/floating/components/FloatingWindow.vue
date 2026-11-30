@@ -4,7 +4,8 @@
     @pointerdown="handlePointerDown"
     @pointermove="handlePointerMove"
     @pointerup="handlePointerUp"
-    @pointercancel="handlePointerUp"
+    @pointercancel="handlePointerCancel"
+    @lostpointercapture="handleLostCapture"
     @pointerenter="handlePointerEnter"
     @pointerleave="handlePointerLeave"
     @dblclick="handleDoubleClick"
@@ -124,8 +125,8 @@ let clickTimer: ReturnType<typeof setTimeout> | null = null;
 // 指针拖拽与点击处理
 const isPointerDown = ref(false);
 let hasDragged = false;
-/** 触摸拖拽走后端光标跟随，不再用 DOM 坐标。 */
-let touchDragging = false;
+/** 拖动采样序号（取证用）。 */
+let dragSamples = 0;
 let startScreenX = 0;
 let startScreenY = 0;
 let initialWinX = 0;
@@ -152,11 +153,6 @@ function handlePointerLeave() {
 
 async function handlePointerDown(e: PointerEvent) {
   if (e.button !== 0) return;
-  // 触摸落在窗口内（含菜单项）时先认领，避免后端把这次接触当成“点在外面”
-  // 而在 click 之前把菜单收掉。
-  if (e.pointerType === 'touch') {
-    void command('hold_floating_menu').catch(() => {});
-  }
   // 菜单开着时：菜单内走按钮自身 click，菜单外只关菜单，都不计入单击。
   if (menuOpen.value) {
     if (!(e.target as HTMLElement).closest?.('.floating-menu')) {
@@ -164,7 +160,16 @@ async function handlePointerDown(e: PointerEvent) {
     }
     return;
   }
-  ftrace(`pointerdown btn=0 x=${e.screenX} y=${e.screenY}`);
+  if (e.pointerType === 'touch') {
+    // 触摸落在窗口内时先认领，避免后端把这次接触当成“点在外面”而在 click 之前收起菜单。
+    void command('hold_floating_menu').catch(() => {});
+  }
+  ftrace(
+    `pointerdown type=${e.pointerType} btn=${e.button} ` +
+      `screen=${e.screenX.toFixed(1)},${e.screenY.toFixed(1)} ` +
+      `client=${e.clientX.toFixed(1)},${e.clientY.toFixed(1)}`,
+  );
+  dragSamples = 0;
   isPointerDown.value = true;
   hasDragged = false;
   startScreenX = e.screenX;
@@ -190,8 +195,6 @@ async function handlePointerDown(e: PointerEvent) {
 
 async function handlePointerMove(e: PointerEvent) {
   if (!isPointerDown.value) return;
-  // 触摸拖拽由后端按光标驱动，DOM 这边不再自己算位置。
-  if (touchDragging) return;
   // 触摸没有 hover，手指抖动也比鼠标大；阈值放宽一点，避免轻点被当成拖拽。
   const isTouch = e.pointerType === 'touch';
   const threshold = isTouch ? 8 : 4;
@@ -218,13 +221,8 @@ async function handlePointerMove(e: PointerEvent) {
         // 兜底：改用 setPosition 手动跟随
       }
     }
-    // 触摸：DOM 的 screenX 在窗口移动后会失真（WebView 缓存的窗口原点过期），
-    // 表现为抖动、拖很远只走一小段。改为让后端按光标位移直接移动窗口。
-    touchDragging = true;
-    void command('start_floating_drag').catch((err) => {
-      ftrace(`start_floating_drag failed: ${String(err)}`);
-    });
-    return;
+    // 触摸：Windows 把触摸提升成鼠标消息有延迟，startDragging 经常“拽不动”，
+    // 这里直接按指针位移手动跟随（保留指针捕获，持续收 pointermove）。
   }
 
   // 兜底：若 OS 拖拽吞掉了 mouse-up，此后无按键的移动直接收尾，避免窗跟光标跑。
@@ -241,22 +239,43 @@ async function handlePointerMove(e: PointerEvent) {
       initialPosReady = null;
     }
     const scale = window.devicePixelRatio || 1;
-    try {
-      await appWindow.setPosition(
-        initialWinX + dx * scale,
-        initialWinY + dy * scale,
+    const targetX = initialWinX + dx * scale;
+    const targetY = initialWinY + dy * scale;
+    // 取证：每 5 个事件记一次指针坐标与目标位置，并回读实际窗口位置。
+    if (isTouch && dragSamples++ % 5 === 0) {
+      const n = dragSamples;
+      ftrace(
+        `drag#${n} screen=${e.screenX.toFixed(1)},${e.screenY.toFixed(1)} ` +
+          `client=${e.clientX.toFixed(1)},${e.clientY.toFixed(1)} ` +
+          `d=${dx.toFixed(1)},${dy.toFixed(1)} start=${initialWinX},${initialWinY} ` +
+          `target=${Math.round(targetX)},${Math.round(targetY)}`,
       );
+      void appWindow
+        .outerPosition()
+        .then((p) => ftrace(`drag#${n} actual=${p.x},${p.y}`))
+        .catch(() => {});
+    }
+    try {
+      await appWindow.setPosition(targetX, targetY);
     } catch {
       /* 位置设置失败忽略 */
     }
   }
 }
 
+function handlePointerCancel(e: PointerEvent) {
+  ftrace(
+    `pointercancel drag=${hasDragged} samples=${dragSamples} ` +
+      `screen=${e.screenX.toFixed(1)},${e.screenY.toFixed(1)}`,
+  );
+  handlePointerUp(e);
+}
+
+function handleLostCapture() {
+  ftrace(`lostpointercapture drag=${hasDragged} samples=${dragSamples}`);
+}
+
 function handlePointerUp(e: PointerEvent) {
-  if (touchDragging) {
-    touchDragging = false;
-    void command('stop_floating_drag').catch(() => {});
-  }
   if (!isPointerDown.value) return;
   isPointerDown.value = false;
 
@@ -525,7 +544,6 @@ onUnmounted(() => {
   if (clickTimer) clearTimeout(clickTimer);
   window.removeEventListener('keydown', handleKeyDown);
   void command('stop_floating_menu_watch').catch(() => {});
-  void command('stop_floating_drag').catch(() => {});
 });
 </script>
 
