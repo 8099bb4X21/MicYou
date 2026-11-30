@@ -177,6 +177,12 @@ fun MobileHome(viewModel: MainViewModel) {
         ) {
             showKeyList = true
         }
+        // 断连或连接失败后还停在按键列表页时，自动退回主界面。
+        if (showKeyList &&
+            (state.streamState == StreamState.Idle || state.streamState == StreamState.Error)
+        ) {
+            showKeyList = false
+        }
         lastStreamState = state.streamState
     }
     val hazeState = if (state.backgroundSettings.enableHazeEffect && state.backgroundSettings.hasCustomBackground) {
