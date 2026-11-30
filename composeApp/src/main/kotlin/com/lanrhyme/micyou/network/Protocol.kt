@@ -104,7 +104,10 @@ data class ConnectMessage(
     val sessionId: Long = 0,
     // 客户端平台，桌面端据此显示设备类型；默认值不会被编码，发送时须显式传入 CLIENT_PLATFORM
     @ProtoNumber(2)
-    val platform: String = ""
+    val platform: String = "",
+    // 传输协议：both (TCP+UDP) 或 tcp (纯TCP)；默认值不编码
+    @ProtoNumber(3)
+    val transport: String = ""
 )
 
 @OptIn(ExperimentalSerializationApi::class)
@@ -121,9 +124,19 @@ data class PongMessage(
     val timestamp: Long
 )
 
-// 跨端插件消息（对齐 tauri-app/crates/micyou-protocol/proto/network.proto field 7）。
-// 远程按键复用该通道：source="remote-key"，topic="key-chord"，
-// payload = [n, vk1..vkn, action]，action 0=按下 1=松开。
+/**
+ * Cross-device plugin message, mirroring `micyou.PluginMessage` in
+ * micyou-protocol/proto/network.proto (MessageWrapper field 7).
+ *
+ * Carries plugin-bus traffic between the phone and desktop plugins (e.g. the
+ * Soundpad remote control). `correlationId` pairs requests with responses on
+ * the host bus (0 = one-way); `target` empty = broadcast; `errorCode` mirrors
+ * the plugin error codes (0 = ok). Payload semantics are defined by the
+ * plugins themselves — the app routes on `source`/`target` only.
+ *
+ * fork: 远程按键也复用该通道，source="remote-key"、topic="key-chord"，
+ * payload = [n, vk1..vkn, action]，action 0=按下 1=松开。
+ */
 @OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class PluginMessage(
@@ -134,7 +147,8 @@ data class PluginMessage(
     @ProtoNumber(3)
     val topic: String = "",
     @ProtoNumber(4)
-    val payload: ByteArray = byteArrayOf(),
+    val payload: ByteArray = ByteArray(0),
+    // uint64 on the wire; correlation ids stay well below Long.MAX in practice.
     @ProtoNumber(5)
     val correlationId: Long = 0,
     @ProtoNumber(6)
@@ -266,6 +280,8 @@ data class MessageWrapper(
     val ping: PingMessage? = null,
     @ProtoNumber(6)
     val pong: PongMessage? = null,
+    // Cross-device plugin messaging (micyou-protocol network.proto field 7).
+    // proto3 skips unknown fields, so legacy desktops simply ignore it.
     @ProtoNumber(7)
     val pluginMessage: PluginMessage? = null
 )

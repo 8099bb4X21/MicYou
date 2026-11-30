@@ -88,6 +88,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -115,8 +117,10 @@ import com.lanrhyme.micyou.theme.PresetColors
 import com.lanrhyme.micyou.theme.ThemeMode
 import com.lanrhyme.micyou.ui.dialog.ContributorsDialog
 import com.lanrhyme.micyou.ui.dialog.SponsorsDialog
+import com.lanrhyme.micyou.ui.overlay.FloatingMuteOverlay
 import com.lanrhyme.micyou.util.AppLanguage
 import com.lanrhyme.micyou.util.getAppVersion
+import com.lanrhyme.micyou.util.getString
 import com.lanrhyme.micyou.util.OpenSourceLibrariesList
 import com.lanrhyme.micyou.viewmodel.AppUiState
 import com.lanrhyme.micyou.viewmodel.MainViewModel
@@ -427,7 +431,23 @@ private fun LazyListScope.generalSettingsItems(
     viewModel: MainViewModel,
     containerColor: Color,
     enableHaze: Boolean,
-    hazeState: HazeState? ) {    item {
+    hazeState: HazeState? ) {
+    item {
+        val context = LocalContext.current
+        // Overlay permission cannot be granted from a runtime dialog: the user
+        // has to flip the system switch, so the activity result only tells us
+        // whether it is on when they come back.
+        val overlayPermissionLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.StartActivityForResult()
+        ) {
+            if (FloatingMuteOverlay.canDrawOverlays(context)) {
+                viewModel.setFloatingMuteButton(true)
+                viewModel.showSnackbar(getString(R.string.floatingMuteEnabled))
+            } else {
+                viewModel.showSnackbar(getString(R.string.floatingMutePermissionDenied))
+            }
+        }
+
         val items = mutableListOf<@Composable (isFirst: Boolean, isLast: Boolean) -> Unit>()
 
         items.add { isFirst, isLast ->
@@ -462,6 +482,84 @@ private fun LazyListScope.generalSettingsItems(
 
         items.add { isFirst, isLast ->
             ExpressiveSettingsSwitchItem(
+                headline = stringResource(R.string.autoStartLabel),
+                supporting = stringResource(R.string.autoStartDesc),
+                checked = state.autoStart,
+                onCheckedChange = { viewModel.setAutoStart(it) },
+                isFirst = isFirst,
+                isLast = isLast,
+                containerColor = containerColor,
+                hazeState = hazeState,
+                enableHaze = enableHaze
+            )
+        }
+
+        items.add { isFirst, isLast ->
+            ExpressiveSettingsSwitchItem(
+                headline = stringResource(R.string.autoReconnectLabel),
+                supporting = stringResource(R.string.autoReconnectDesc),
+                checked = state.autoReconnect,
+                onCheckedChange = { viewModel.setAutoReconnect(it) },
+                isFirst = isFirst,
+                isLast = isLast,
+                containerColor = containerColor,
+                hazeState = hazeState,
+                enableHaze = enableHaze
+            )
+        }
+
+        if (state.autoReconnect) {
+            items.add { isFirst, isLast ->
+                ExpressiveSettingsDropdownItem(
+                    headline = stringResource(R.string.reconnectRetryCountLabel),
+                    selected = state.reconnectRetryCount,
+                    options = listOf(1, 2, 3, 5, 10, 20),
+                    labelProvider = { getString(R.string.reconnectRetryCountValue, it) },
+                    onSelect = { viewModel.setReconnectRetryCount(it) },
+                    isFirst = isFirst,
+                    isLast = isLast,
+                    containerColor = containerColor,
+                    hazeState = hazeState,
+                    enableHaze = enableHaze
+                )
+            }
+
+            items.add { isFirst, isLast ->
+                ExpressiveSettingsDropdownItem(
+                    headline = stringResource(R.string.reconnectIntervalLabel),
+                    selected = state.reconnectIntervalSeconds,
+                    options = listOf(3, 5, 10, 15, 30, 60),
+                    labelProvider = { getString(R.string.reconnectIntervalValue, it) },
+                    onSelect = { viewModel.setReconnectIntervalSeconds(it) },
+                    isFirst = isFirst,
+                    isLast = isLast,
+                    containerColor = containerColor,
+                    hazeState = hazeState,
+                    enableHaze = enableHaze
+                )
+            }
+
+            items.add { isFirst, isLast ->
+                ExpressiveSettingsDropdownItem(
+                    headline = stringResource(R.string.reconnectPeriodicLabel),
+                    selected = state.reconnectPeriodicMinutes,
+                    options = listOf(0, 1, 2, 5, 10, 30, 60),
+                    labelProvider = {
+                        if (it == 0) getString(R.string.reconnectPeriodicOff)
+                        else getString(R.string.reconnectPeriodicValue, it)
+                    },
+                    onSelect = { viewModel.setReconnectPeriodicMinutes(it) },
+                    isFirst = isFirst,
+                    isLast = isLast,
+                    containerColor = containerColor,
+                    hazeState = hazeState,
+                    enableHaze = enableHaze
+                )
+            }
+        }
+
+        items.add { isFirst, isLast ->
+            ExpressiveSettingsSwitchItem(
                 headline = stringResource(R.string.keepScreenOnLabel),
                 supporting = stringResource(R.string.keepScreenOnDesc),
                 checked = state.keepScreenOn,
@@ -480,6 +578,37 @@ private fun LazyListScope.generalSettingsItems(
                 supporting = stringResource(R.string.volumeKeysSendRemoteKeyDesc),
                 checked = state.volumeKeysSendRemoteKey,
                 onCheckedChange = { viewModel.setVolumeKeysSendRemoteKey(it) },
+                isFirst = isFirst,
+                isLast = isLast,
+                containerColor = containerColor,
+                hazeState = hazeState,
+                enableHaze = enableHaze
+            )
+        }
+
+        items.add { isFirst, isLast ->
+            ExpressiveSettingsSwitchItem(
+                headline = stringResource(R.string.floatingMuteLabel),
+                supporting = stringResource(R.string.floatingMuteDesc),
+                checked = state.floatingMuteButton,
+                onCheckedChange = { enabled ->
+                    when {
+                        !enabled -> viewModel.setFloatingMuteButton(false)
+                        FloatingMuteOverlay.canDrawOverlays(context) -> {
+                            viewModel.setFloatingMuteButton(true)
+                            viewModel.showSnackbar(getString(R.string.floatingMuteEnabled))
+                        }
+                        else -> {
+                            viewModel.showSnackbar(getString(R.string.floatingMutePermissionRequest))
+                            // Must go through the launcher, not startActivity:
+                            // only the launcher's registry delivers the result
+                            // when the user comes back from the system page.
+                            FloatingMuteOverlay.overlayPermissionIntent(context)?.let {
+                                overlayPermissionLauncher.launch(it)
+                            }
+                        }
+                    }
+                },
                 isFirst = isFirst,
                 isLast = isLast,
                 containerColor = containerColor,

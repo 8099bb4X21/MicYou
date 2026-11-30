@@ -40,6 +40,7 @@ import com.lanrhyme.micyou.settings.SettingsViewModel
 import com.lanrhyme.micyou.theme.ThemeMode
 import com.lanrhyme.micyou.ui.background.BackgroundImagePicker
 import com.lanrhyme.micyou.ui.background.BackgroundSettings
+import com.lanrhyme.micyou.ui.overlay.FloatingMuteOverlay
 import com.lanrhyme.micyou.util.AppLanguage
 import com.lanrhyme.micyou.util.Logger
 import com.lanrhyme.micyou.viewmodel.VisualizerStyle
@@ -67,6 +68,10 @@ data class SettingsUiState(
     val useExpressiveShapes: Boolean = true,
     val language: AppLanguage = AppLanguage.System,
     val autoStart: Boolean = false,
+    val autoReconnect: Boolean = false,
+    val reconnectRetryCount: Int = 5,
+    val reconnectIntervalSeconds: Int = 5,
+    val reconnectPeriodicMinutes: Int = 5,
     val keepScreenOn: Boolean = false,
     val volumeKeysSendRemoteKey: Boolean = true,
     val autoDisconnectEnabled: Boolean = false,
@@ -76,6 +81,7 @@ data class SettingsUiState(
     val volumeChordUp: List<Int> = DEFAULT_CHORD_UP,
     val volumeChordDown: List<Int> = DEFAULT_CHORD_DOWN,
     val buttonSlots: List<ButtonSlot> = DEFAULT_BUTTON_SLOTS,
+    val floatingMuteButton: Boolean = false,
     val autoCheckUpdate: Boolean = true,
     val useMirrorDownload: Boolean = false,
     val mirrorCdk: String = "",
@@ -111,6 +117,10 @@ class SettingsViewModel : ViewModel() {
             AppLanguage.System
         }
     val savedAutoStart = settings.getBoolean("auto_start", false)
+    val savedAutoReconnect = settings.getBoolean("auto_reconnect", false)
+    val savedReconnectRetryCount = settings.getInt("reconnect_retry_count", 5)
+    val savedReconnectIntervalSeconds = settings.getInt("reconnect_interval_seconds", 5)
+    val savedReconnectPeriodicMinutes = settings.getInt("reconnect_periodic_minutes", 5)
     val savedKeepScreenOn = settings.getBoolean("keep_screen_on", false)
     val savedVolumeKeysSendRemoteKey = settings.getBoolean("volume_keys_send_remote_key", true)
     val savedAutoDisconnectEnabled = settings.getBoolean("auto_disconnect_enabled", false)
@@ -124,6 +134,7 @@ class SettingsViewModel : ViewModel() {
         val chord = parseChordString(settings.getString("btn${i}_chord", "")).ifEmpty { DEFAULT_BUTTON_SLOTS[i - 1].chord }
         ButtonSlot(type = if (type == "mute") "mute" else "key", chord = chord)
     }
+    val savedFloatingMuteButton = settings.getBoolean("floating_mute_button", false)
     val savedVisualizerStyleName = settings.getString("visualizer_style", VisualizerStyle.VolumeRing.name)
     val savedVisualizerStyle = try {
             VisualizerStyle.valueOf(savedVisualizerStyleName)
@@ -154,6 +165,10 @@ class SettingsViewModel : ViewModel() {
                 useExpressiveShapes = savedUseExpressiveShapes,
                 language = initialLanguage,
                 autoStart = savedAutoStart,
+                autoReconnect = savedAutoReconnect,
+                reconnectRetryCount = savedReconnectRetryCount,
+                reconnectIntervalSeconds = savedReconnectIntervalSeconds,
+                reconnectPeriodicMinutes = savedReconnectPeriodicMinutes,
                 keepScreenOn = savedKeepScreenOn,
                 volumeKeysSendRemoteKey = savedVolumeKeysSendRemoteKey,
                 autoDisconnectEnabled = savedAutoDisconnectEnabled,
@@ -163,6 +178,7 @@ class SettingsViewModel : ViewModel() {
                 volumeChordUp = savedVolumeChordUp,
                 volumeChordDown = savedVolumeChordDown,
                 buttonSlots = savedButtonSlots,
+                floatingMuteButton = savedFloatingMuteButton,
                 visualizerStyle = savedVisualizerStyle,
                 backgroundSettings = BackgroundSettings(
                     imagePath = savedBackgroundImagePath,
@@ -218,6 +234,29 @@ class SettingsViewModel : ViewModel() {
     fun setAutoStart(enabled: Boolean) {
         _uiState.update { it.copy(autoStart = enabled) }
         settings.putBoolean("auto_start", enabled)
+    }
+
+    fun setAutoReconnect(enabled: Boolean) {
+        _uiState.update { it.copy(autoReconnect = enabled) }
+        settings.putBoolean("auto_reconnect", enabled)
+    }
+
+    fun setReconnectRetryCount(count: Int) {
+        val safe = count.coerceIn(1, 20)
+        _uiState.update { it.copy(reconnectRetryCount = safe) }
+        settings.putInt("reconnect_retry_count", safe)
+    }
+
+    fun setReconnectIntervalSeconds(seconds: Int) {
+        val safe = seconds.coerceIn(1, 120)
+        _uiState.update { it.copy(reconnectIntervalSeconds = safe) }
+        settings.putInt("reconnect_interval_seconds", safe)
+    }
+
+    fun setReconnectPeriodicMinutes(minutes: Int) {
+        val safe = minutes.coerceIn(0, 60)
+        _uiState.update { it.copy(reconnectPeriodicMinutes = safe) }
+        settings.putInt("reconnect_periodic_minutes", safe)
     }
 
     fun setKeepScreenOn(enabled: Boolean) {
@@ -291,6 +330,13 @@ class SettingsViewModel : ViewModel() {
             settings.putString("btn${i + 1}_type", slot.type)
             settings.putString("btn${i + 1}_chord", chordToString(slot.chord))
         }
+    }
+
+    fun setFloatingMuteButton(enabled: Boolean) {
+        Logger.i("SettingsViewModel", "Floating mute button -> $enabled")
+        _uiState.update { it.copy(floatingMuteButton = enabled) }
+        settings.putBoolean("floating_mute_button", enabled)
+        FloatingMuteOverlay.sync()
     }
 
     fun setVisualizerStyle(style: VisualizerStyle) {

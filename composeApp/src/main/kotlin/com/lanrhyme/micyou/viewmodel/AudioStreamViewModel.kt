@@ -112,6 +112,12 @@ class AudioStreamViewModel : ViewModel() {
     private var isStartStreamRequestPending = false
     private var isStopStreamRequestPending = false
 
+    /** One-shot guard for the "connect on launch" option. */
+    private var startupAutoConnectConsumed = false
+    /** Incremented whenever pending auto-reconnect attempts must be abandoned. */
+    private var reconnectGeneration = 0L
+    private var reconnectJob: Job? = null
+
     init {
         loadSettings()
         setupAudioEngineObservers()
@@ -243,17 +249,25 @@ class AudioStreamViewModel : ViewModel() {
     private fun setupAudioEngineObservers() {
         auxiliaryScope.launch {
             _audioEngine.streamState.collect { state ->
+                val previous = _uiState.value.streamState
                 _uiState.update { it.copy(streamState = state) }
                 // 连上后停 mDNS 扫描：免设备列表反复重组界面，也省电；
                 // 断开回 Idle/Error 且为 Wifi 模式时恢复扫描。
                 if (state == StreamState.Streaming) {
                     discoveryManager.stopDiscovery()
-                } else {
-                    if ((state == StreamState.Idle || state == StreamState.Error) &&
+                } else if (
+                    (state == StreamState.Idle || state == StreamState.Error) &&
                     _uiState.value.mode == ConnectionMode.Wifi
                 ) {
                     discoveryManager.startDiscovery()
                 }
+
+                // An unexpected disconnect (or a failed attempt) surfaces as Error; a
+                // user stop ends in Idle, which must disarm the retry loop instead.
+                when (state) {
+                    StreamState.Error -> if (previous != StreamState.Error) scheduleAutoReconnect()
+                    StreamState.Idle -> if (previous != StreamState.Idle) cancelAutoReconnect()
+                    StreamState.Connecting, StreamState.Streaming -> Unit
                 }
             }
         }
@@ -292,10 +306,10 @@ class AudioStreamViewModel : ViewModel() {
     }
 
     fun toggleMute() {
-        val newMuteState = !_uiState.value.isMuted
-        auxiliaryScope.launch {
-            _audioEngine.setMute(newMuteState)
-        }
+        // Flip on the engine, the single source of truth, so the floating
+        // overlay and the in-app button cannot overwrite each other with a
+        // stale snapshot of the UI state.
+        _audioEngine.toggleMute()
     }
 
     private companion object {
@@ -342,6 +356,8 @@ class AudioStreamViewModel : ViewModel() {
         }
 
         isStartStreamRequestPending = true
+        // A manual start supersedes any armed auto-reconnect loop.
+        cancelAutoReconnect()
         auxiliaryScope.launch {
             try {
                 // 先广播唤醒包：PC 没起服务会被常驻监听拉起（尽力而为）。
@@ -353,7 +369,7 @@ class AudioStreamViewModel : ViewModel() {
         }
     }
 
-    private suspend fun startStreamInternal() {
+    private suspend fun startStreamInternal(autoReconnectAttempt: Boolean = false) {
         Logger.i("AudioStreamViewModel", "Starting stream")
         val mode = _uiState.value.mode
         val ip = _uiState.value.ipAddress.trim()
@@ -379,7 +395,7 @@ class AudioStreamViewModel : ViewModel() {
                 it.copy(
                     streamState = StreamState.Error,
                     errorMessage = getString(R.string.errorIpAddressEmpty),
-                    showErrorDialog = true
+                    showErrorDialog = !autoReconnectAttempt
                 )
             }
             return
@@ -421,7 +437,7 @@ class AudioStreamViewModel : ViewModel() {
                 it.copy(
                     streamState = StreamState.Error,
                     errorMessage = errorDetails.localizedMessage,
-                    showErrorDialog = true,
+                    showErrorDialog = !autoReconnectAttempt,
                     errorDetails = errorDetails
                 )
             }
@@ -431,6 +447,8 @@ class AudioStreamViewModel : ViewModel() {
 
     fun stopStream() {
         Logger.i("AudioStreamViewModel", "Stopping stream")
+        // An explicit stop must win over any pending retry.
+        cancelAutoReconnect()
         if (isStopStreamRequestPending) {
             Logger.d("AudioStreamViewModel", "Stop stream request ignored: stop already pending")
             return
@@ -481,10 +499,31 @@ class AudioStreamViewModel : ViewModel() {
         }
     }
 
+    private fun restartStreamIfRunning(reason: String) {
+        val wasRunning = _uiState.value.streamState == StreamState.Streaming || _uiState.value.streamState == StreamState.Connecting
+        if (wasRunning && !isStartStreamRequestPending) {
+            isStartStreamRequestPending = true
+            auxiliaryScope.launch {
+                try {
+                    _audioEngine.stopAndWait()
+                    startStreamInternal()
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Logger.e("AudioStreamViewModel", "Failed to restart stream after $reason", e)
+                } finally {
+                    isStartStreamRequestPending = false
+                }
+            }
+        }
+    }
+
     fun setTransportProtocol(protocol: TransportProtocol) {
+        if (_uiState.value.transportProtocol == protocol) return
         Logger.i("AudioStreamViewModel", "Setting transport protocol to $protocol")
         _uiState.update { it.copy(transportProtocol = protocol) }
         settings.putString("transport_protocol", protocol.name)
+        restartStreamIfRunning("transport protocol change")
     }
 
     fun setIp(ip: String, restartStream: Boolean = false) {
@@ -501,22 +540,8 @@ class AudioStreamViewModel : ViewModel() {
         }
 
         // 如果要求重启流（IP 切换时），先停止再启动
-        // Holds the start flag so a concurrent startStream() cannot race the restart;
-        // stays on the main dispatcher like every other uiState writer.
-        if (restartStream && wasRunning && ip.isNotBlank() && !isStartStreamRequestPending) {
-            isStartStreamRequestPending = true
-            auxiliaryScope.launch {
-                try {
-                    _audioEngine.stopAndWait()
-                    startStreamInternal()
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Logger.e("AudioStreamViewModel", "Failed to restart stream after IP change", e)
-                } finally {
-                    isStartStreamRequestPending = false
-                }
-            }
+        if (restartStream && wasRunning && ip.isNotBlank()) {
+            restartStreamIfRunning("IP change")
         }
     }
 
@@ -540,18 +565,24 @@ class AudioStreamViewModel : ViewModel() {
     }
 
     fun setSampleRate(rate: SampleRate) {
+        if (_uiState.value.sampleRate == rate) return
         _uiState.update { it.copy(sampleRate = rate) }
         settings.putString("sample_rate", rate.name)
+        restartStreamIfRunning("sample rate change")
     }
 
     fun setChannelCount(count: ChannelCount) {
+        if (_uiState.value.channelCount == count) return
         _uiState.update { it.copy(channelCount = count) }
         settings.putString("channel_count", count.name)
+        restartStreamIfRunning("channel count change")
     }
 
     fun setAudioFormat(format: AudioFormat) {
+        if (_uiState.value.audioFormat == format) return
         _uiState.update { it.copy(audioFormat = format) }
         settings.putString("audio_format", format.name)
+        restartStreamIfRunning("audio format change")
     }
 
     fun setAndroidAudioSource(sourceName: String) {
@@ -579,6 +610,130 @@ class AudioStreamViewModel : ViewModel() {
     fun retryAfterError() {
         dismissErrorDialog()
         startStream()
+    }
+
+    // ---- Startup auto connect / auto reconnect -------------------------------
+    // Both options read SharedPreferences on demand so toggling them in Settings
+    // takes effect without recreating the ViewModel.
+
+    /** Called by the Activity once RECORD_AUDIO is granted at launch. */
+    fun onStartupPermissionsGranted() {
+        if (startupAutoConnectConsumed) return
+        startupAutoConnectConsumed = true
+        if (settings.getBoolean("auto_start", false)) {
+            Logger.i("AudioStreamViewModel", "Auto start is on: connecting at launch")
+            startStream()
+        }
+    }
+
+    /** Cancel a pending retry immediately when the option is switched off. */
+    fun onAutoReconnectChanged() {
+        if (!autoReconnectEnabled()) {
+            cancelAutoReconnect()
+        } else if (_uiState.value.streamState == StreamState.Error) {
+            // Switched on while already disconnected: start retrying right away.
+            scheduleAutoReconnect()
+        }
+    }
+
+    private fun autoReconnectEnabled(): Boolean =
+        settings.getBoolean("auto_reconnect", false)
+
+    private fun isStreamActive(): Boolean {
+        // The engine is authoritative: the uiState mirror is collected
+        // asynchronously and can still read Connecting right after a success.
+        val state = _audioEngine.currentStreamState()
+        return state == StreamState.Streaming || state == StreamState.Connecting
+    }
+
+    private fun cancelAutoReconnect() {
+        reconnectGeneration++
+        reconnectJob?.cancel()
+        reconnectJob = null
+    }
+
+    /**
+     * A disconnect (or a failed attempt) arrives as [StreamState.Error]. Retry
+     * `reconnect_retry_count` times every `reconnect_interval_seconds`; when
+     * `reconnect_periodic_minutes` is not Off, repeat the same burst after that
+     * many minutes until the user stops or the connection comes back.
+     */
+    private fun scheduleAutoReconnect() {
+        if (!autoReconnectEnabled()) return
+        if (reconnectJob?.isActive == true) return
+        val generation = ++reconnectGeneration
+        reconnectJob = auxiliaryScope.launch {
+            runAutoReconnectLoop(generation)
+        }
+    }
+
+    private suspend fun runAutoReconnectLoop(generation: Long) {
+        val retries = settings.getInt("reconnect_retry_count", 5).coerceIn(1, 20)
+        val intervalMs = settings.getInt("reconnect_interval_seconds", 5).coerceIn(1, 120) * 1000L
+        val periodicMinutes = settings.getInt("reconnect_periodic_minutes", 5).coerceIn(0, 60)
+        val periodicText =
+            if (periodicMinutes > 0) "then every $periodicMinutes min" else "no periodic retry"
+        Logger.i(
+            "AudioStreamViewModel",
+            "Auto reconnect armed: $retries attempt(s), ${intervalMs / 1000}s apart, $periodicText"
+        )
+
+        var round = 0
+        while (reconnectGeneration == generation && autoReconnectEnabled()) {
+            round++
+            if (round > 1) {
+                if (periodicMinutes <= 0) break
+                delay(periodicMinutes * 60_000L)
+                if (reconnectGeneration != generation || !autoReconnectEnabled()) break
+            }
+
+            var attempt = 0
+            var connected = false
+            while (attempt < retries && reconnectGeneration == generation && autoReconnectEnabled()) {
+                if (isStreamActive()) {
+                    connected = true
+                    break
+                }
+                // The saved target can never connect; stop instead of looping on it.
+                if (_uiState.value.ipAddress.isBlank()) break
+
+                delay(intervalMs)
+                if (reconnectGeneration != generation) break
+                if (isStreamActive()) {
+                    connected = true
+                    break
+                }
+
+                attempt++
+                Logger.i("AudioStreamViewModel", "Auto reconnect attempt $attempt/$retries (round $round)")
+                try {
+                    startStreamInternal(autoReconnectAttempt = true)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Logger.w("AudioStreamViewModel", "Auto reconnect attempt $attempt failed: ${e.message}")
+                }
+                if (_audioEngine.currentStreamState() == StreamState.Streaming) {
+                    connected = true
+                    break
+                }
+            }
+
+            if (connected) {
+                Logger.i("AudioStreamViewModel", "Auto reconnect succeeded")
+                break
+            }
+            if (_uiState.value.ipAddress.isBlank()) break
+        }
+
+        if (reconnectGeneration == generation) {
+            reconnectJob = null
+            // Retries are silent; after giving up (or when the periodic retry is
+            // Off) surface the last error so the user can act on it.
+            if (!isStreamActive() && _uiState.value.streamState == StreamState.Error) {
+                _uiState.update { it.copy(showErrorDialog = it.errorMessage != null) }
+            }
+        }
     }
 
     fun close(): Job = synchronized(closeLock) {

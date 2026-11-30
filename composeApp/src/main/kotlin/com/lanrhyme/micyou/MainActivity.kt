@@ -50,6 +50,7 @@ import com.lanrhyme.micyou.service.AudioService
 import com.lanrhyme.micyou.theme.isDarkThemeActive
 import com.lanrhyme.micyou.ui.dialog.getRequiredPermissions
 import com.lanrhyme.micyou.ui.dialog.hasAllRequiredPermissions
+import com.lanrhyme.micyou.ui.overlay.FloatingMuteOverlay
 import com.lanrhyme.micyou.util.AppLanguage
 import com.lanrhyme.micyou.util.ContextHelper
 import com.lanrhyme.micyou.util.Logger
@@ -324,6 +325,13 @@ class MainActivity : ComponentActivity() {
             val currentPermissions by currentPermissionsState
             val isPermissionDialogDismissed by permissionDialogDismissed
 
+            // "Auto Start" (connect on launch) needs RECORD_AUDIO; kick it off as
+            // soon as the permission state turns green, including after a grant.
+            val hasRequiredPermissions = hasAllRequiredPermissions(currentPermissions)
+            LaunchedEffect(hasRequiredPermissions) {
+                if (hasRequiredPermissions) appViewModel.onStartupPermissionsGranted()
+            }
+
             App(
                 viewModel = appViewModel,
                 activity = this@MainActivity,
@@ -338,6 +346,22 @@ class MainActivity : ComponentActivity() {
                 isPermissionDialogDismissed = isPermissionDialogDismissed
             )
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // The floating mute button only makes sense outside the app: hide it
+        // while this activity is in front, and re-check the overlay permission
+        // after the user returns from the system settings page.
+        FloatingMuteOverlay.onAppVisibilityChanged(this, true)
+    }
+
+    override fun onStop() {
+        // Show it again once the activity is no longer visible. Using onStop
+        // instead of onPause keeps the button from covering the app in
+        // split-screen, where the activity is still visible but loses focus.
+        FloatingMuteOverlay.onAppVisibilityChanged(this, false)
+        super.onStop()
     }
 
     companion object {

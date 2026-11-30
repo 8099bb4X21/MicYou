@@ -18,6 +18,15 @@
     <string name="autoConfigLabel">自动配置音频项目项</string>
     <string name="autoStartDesc">应用启动时自动开始串流</string>
     <string name="autoStartLabel">自动串流</string>
+    <string name="autoReconnectLabel">自动重连</string>
+    <string name="autoReconnectDesc">意外断线后自动尝试重新连接</string>
+    <string name="reconnectRetryCountLabel">重试次数</string>
+    <string name="reconnectRetryCountValue">%1$d 次</string>
+    <string name="reconnectIntervalLabel">重试间隔</string>
+    <string name="reconnectIntervalValue">%1$d 秒</string>
+    <string name="reconnectPeriodicLabel">定时重连</string>
+    <string name="reconnectPeriodicValue">%1$d 分钟</string>
+    <string name="reconnectPeriodicOff">关闭</string>
     <string name="autoSourceAuto">自动 (推荐)</string>
     <string name="backgroundBlurLabel">模糊</string>
     <string name="backgroundBrightnessLabel">明度</string>
@@ -146,6 +155,12 @@
     <string name="ipLabel">互联网协议: </string>
     <string name="isLatestVersion">已经是最新的版本</string>
     <string name="keepScreenOnDesc">使用应用时防止屏幕自动熄灭</string>
+    <string name="floatingMuteLabel">静音悬浮按钮</string>
+    <string name="floatingMuteDesc">串流时在屏幕边缘显示可拖动的静音按钮，需要授予“显示在其他应用上层”权限</string>
+    <string name="floatingMutePermissionRequest">请在系统设置中允许 MicYou 显示在其他应用上层，然后重新打开此开关</string>
+    <string name="floatingMutePermissionDenied">未授予悬浮窗权限，静音悬浮按钮未开启</string>
+    <string name="floatingMuteEnabled">静音悬浮按钮已开启，离开本应用后显示</string>
+    <string name="floatingMuteContentDescription">静音</string>
     <string name="keepScreenOnLabel">保持屏幕常亮</string>
     <string name="languageLabel">语言标签项</string>
     

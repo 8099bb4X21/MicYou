@@ -33,6 +33,8 @@ import com.lanrhyme.micyou.network.DiscoveredDevice
 import com.lanrhyme.micyou.settings.Settings
 import com.lanrhyme.micyou.settings.SettingsFactory
 import com.lanrhyme.micyou.settings.SettingsViewModel
+import com.lanrhyme.micyou.soundpad.SoundPadController
+import com.lanrhyme.micyou.soundpad.SoundPadUiState
 import com.lanrhyme.micyou.theme.ThemeMode
 import com.lanrhyme.micyou.ui.background.BackgroundSettings
 import com.lanrhyme.micyou.update.UpdateCheckResult
@@ -104,6 +106,10 @@ data class AppUiState(
     val useExpressiveShapes: Boolean = true,
     val language: AppLanguage = AppLanguage.System,
     val autoStart: Boolean = false,
+    val autoReconnect: Boolean = false,
+    val reconnectRetryCount: Int = 5,
+    val reconnectIntervalSeconds: Int = 5,
+    val reconnectPeriodicMinutes: Int = 5,
     val keepScreenOn: Boolean = false,
     val volumeKeysSendRemoteKey: Boolean = true,
     val autoDisconnectEnabled: Boolean = false,
@@ -113,6 +119,7 @@ data class AppUiState(
     val volumeChordUp: List<Int> = emptyList(),
     val volumeChordDown: List<Int> = emptyList(),
     val buttonSlots: List<com.lanrhyme.micyou.settings.ButtonSlot> = emptyList(),
+    val floatingMuteButton: Boolean = false,
     val autoCheckUpdate: Boolean = true,
     val useMirrorDownload: Boolean = false,
     val mirrorCdk: String = "",
@@ -150,6 +157,11 @@ class MainViewModel : ViewModel() {
     private val settingsViewModel = SettingsViewModel()
 
     private val updateViewModel = UpdateViewModel()
+
+    // Soundpad remote control (desktop opss.soundpad plugin); rides the
+    // AudioEngine control channel, so it must be created after it.
+    private val soundPadController = SoundPadController(audioStreamViewModel.audioEngine, viewModelScope)
+    val soundPadState: StateFlow<SoundPadUiState> = soundPadController.state
 
     private val _uiState = MutableStateFlow(AppUiState())
     val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
@@ -233,6 +245,10 @@ class MainViewModel : ViewModel() {
                         useExpressiveShapes = settingsState.useExpressiveShapes,
                         language = settingsState.language,
                         autoStart = settingsState.autoStart,
+                        autoReconnect = settingsState.autoReconnect,
+                        reconnectRetryCount = settingsState.reconnectRetryCount,
+                        reconnectIntervalSeconds = settingsState.reconnectIntervalSeconds,
+                        reconnectPeriodicMinutes = settingsState.reconnectPeriodicMinutes,
                         keepScreenOn = settingsState.keepScreenOn,
                         volumeKeysSendRemoteKey = settingsState.volumeKeysSendRemoteKey,
                         autoDisconnectEnabled = settingsState.autoDisconnectEnabled,
@@ -242,6 +258,7 @@ class MainViewModel : ViewModel() {
                         volumeChordUp = settingsState.volumeChordUp,
                         volumeChordDown = settingsState.volumeChordDown,
                         buttonSlots = settingsState.buttonSlots,
+                        floatingMuteButton = settingsState.floatingMuteButton,
                         autoCheckUpdate = settingsState.autoCheckUpdate,
                         useMirrorDownload = settingsState.useMirrorDownload,
                         mirrorCdk = settingsState.mirrorCdk,
@@ -302,6 +319,15 @@ class MainViewModel : ViewModel() {
     fun setUseExpressiveShapes(enabled: Boolean) = settingsViewModel.setUseExpressiveShapes(enabled)
     fun setLanguage(language: AppLanguage) = settingsViewModel.setLanguage(language)
     fun setAutoStart(enabled: Boolean) = settingsViewModel.setAutoStart(enabled)
+    fun setAutoReconnect(enabled: Boolean) {
+        settingsViewModel.setAutoReconnect(enabled)
+        audioStreamViewModel.onAutoReconnectChanged()
+    }
+    fun setReconnectRetryCount(count: Int) = settingsViewModel.setReconnectRetryCount(count)
+    fun setReconnectIntervalSeconds(seconds: Int) = settingsViewModel.setReconnectIntervalSeconds(seconds)
+    fun setReconnectPeriodicMinutes(minutes: Int) = settingsViewModel.setReconnectPeriodicMinutes(minutes)
+    /** Called once the microphone permission is available at startup. */
+    fun onStartupPermissionsGranted() = audioStreamViewModel.onStartupPermissionsGranted()
     fun setKeepScreenOn(enabled: Boolean) = settingsViewModel.setKeepScreenOn(enabled)
     fun setVolumeKeysSendRemoteKey(enabled: Boolean) = settingsViewModel.setVolumeKeysSendRemoteKey(enabled)
     fun setAutoDisconnectEnabled(enabled: Boolean) = settingsViewModel.setAutoDisconnectEnabled(enabled)
@@ -311,6 +337,7 @@ class MainViewModel : ViewModel() {
     fun setVolumeChordDown(vks: List<Int>) = settingsViewModel.setVolumeChordDown(vks)
     fun setButtonSlot(index: Int, slot: com.lanrhyme.micyou.settings.ButtonSlot) = settingsViewModel.setButtonSlot(index, slot)
     fun setButtonSlots(slots: List<com.lanrhyme.micyou.settings.ButtonSlot>) = settingsViewModel.setButtonSlots(slots)
+    fun setFloatingMuteButton(enabled: Boolean) = settingsViewModel.setFloatingMuteButton(enabled)
     fun setVisualizerStyle(style: VisualizerStyle) = settingsViewModel.setVisualizerStyle(style)
     fun setAutoCheckUpdate(enabled: Boolean) = settingsViewModel.setAutoCheckUpdate(enabled)
     fun setUseMirrorDownload(enabled: Boolean) = settingsViewModel.setUseMirrorDownload(enabled)
@@ -344,6 +371,20 @@ class MainViewModel : ViewModel() {
     fun clearInstallMessage() {
         _uiState.update { it.copy(installMessage = null) }
     }
+
+    // Soundpad methods (delegate to SoundPadController)
+    fun toggleSoundPadPanel() = soundPadController.togglePanel()
+    fun soundPadPlay(soundId: String) = soundPadController.play(soundId)
+    fun soundPadStop(sessionId: Long? = null) = soundPadController.stop(sessionId)
+    fun soundPadSeek(sessionId: Long, positionMs: Long) = soundPadController.seek(sessionId, positionMs)
+    fun soundPadSetVolume(sessionId: Long, volume: Float) = soundPadController.setVolume(sessionId, volume)
+    fun soundPadSetLoop(sessionId: Long, loop: Boolean) = soundPadController.setLoop(sessionId, loop)
+    fun soundPadSetVadGuard(enable: Boolean) = soundPadController.setVadGuard(enable)
+    fun soundPadRefresh() = soundPadController.refreshLibrary()
+    fun soundPadEnterFolder(dir: String) = soundPadController.enterFolder(dir)
+    fun soundPadNavigateUp() = soundPadController.navigateUp()
+    fun soundPadSelect(sessionId: Long?) = soundPadController.selectSession(sessionId)
+    fun soundPadConsumeError() = soundPadController.consumeError()
 
     override fun onCleared() {
         audioStreamViewModel.close()
