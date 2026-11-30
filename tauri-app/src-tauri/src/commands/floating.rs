@@ -42,7 +42,7 @@ pub fn ensure_floating_window<R: Runtime>(app: &AppHandle<R>) -> Result<(), Stri
 }
 
 fn show_floating_window_built<R: Runtime>(app: &AppHandle<R>) -> Result<(), String> {
-    let _win = tauri::WebviewWindowBuilder::new(
+    let win = tauri::WebviewWindowBuilder::new(
         app,
         FLOATING_WINDOW_LABEL,
         tauri::WebviewUrl::App("#/floating-window".into()),
@@ -59,9 +59,26 @@ fn show_floating_window_built<R: Runtime>(app: &AppHandle<R>) -> Result<(), Stri
     .focused(false)
     .build()
     .map_err(|e| e.to_string())?;
+
+    // tao 0.37 创建窗口时用的是 to_window_styles()，无边框窗口仍带 WS_CAPTION；
+    // Windows 对带标题栏样式的窗口会把创建宽度撑到 SM_CXMINTRACK
+    // （100% DPI 约 135px、150% DPI 约 202px），高度只受 SM_CYMINTRACK 限制，
+    // 于是首次打开就变成"高度对、宽度大一圈"的横条。
+    // 建窗后补一次 set_size 走 SetWindowPos，不受该最小宽度限制。
+    let _ = win.set_size(tauri::LogicalSize::new(56.0, 56.0));
+    if let Ok(size) = win.inner_size() {
+        log::info!(
+            target: "floating",
+            "floating window created: inner={}x{} (scale {:.2})",
+            size.width,
+            size.height,
+            win.scale_factor().unwrap_or(0.0)
+        );
+    }
+
     apply_noactivate();
     #[cfg(target_os = "windows")]
-    if let Ok(hwnd) = _win.hwnd() {
+    if let Ok(hwnd) = win.hwnd() {
         // 标题定位可能竞态（窗口刚建），有句柄直接再断言一次样式。
         apply_noactivate_hwnd(hwnd);
     }

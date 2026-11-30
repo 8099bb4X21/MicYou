@@ -439,6 +439,15 @@ onMounted(async () => {
     }),
   );
   await loadFloatingPrefs();
+  // 兜底：tao 建窗时 WS_CAPTION 会让 Windows 把宽度撑到 SM_CXMINTRACK
+  // （见 src-tauri/src/commands/floating.rs），这里在窗口就绪后再断言一次。
+  try {
+    await appWindow.setLogicalSize(56, 56);
+    const inner = await appWindow.innerSize();
+    ftrace(`initial size enforced: ${inner.width}x${inner.height}`);
+  } catch (e) {
+    ftrace(`initial size enforce failed: ${String(e)}`);
+  }
   await track(
     onEvent('device-connected', () => {
       isStreaming.value = true;
